@@ -11,7 +11,9 @@ import {
   type Send,
   type SendKind,
   dueStatus,
+  e164,
   invoiceNo,
+  nextChase,
   isEmail,
   money,
   normalize,
@@ -456,6 +458,116 @@ export async function runMorningLists(now = new Date()) {
     } catch (err) {
       result.failed += 1;
       console.error("[morning] owner note failed", err);
+    }
+  }
+  return result;
+}
+
+// ── Automatic chase: 7, 14 and 30 days past due ─────────────────────────────
+
+/** Texting is on only when all three Twilio settings are in the environment. */
+export function textReady() {
+  return Boolean(env("TWILIO_ACCOUNT_SID") && env("TWILIO_AUTH_TOKEN") && env("TWILIO_FROM_NUMBER"));
+}
+
+export const TEXT_NOT_SET_UP = "Texting is not set up on this server yet, so no text went out.";
+
+/** One real text through Twilio. Returns what Twilio answered; never pretends. */
+async function sendText(to: string, body: string): Promise<MailResult> {
+  const sid = env("TWILIO_ACCOUNT_SID");
+  const token = env("TWILIO_AUTH_TOKEN");
+  const from = env("TWILIO_FROM_NUMBER");
+  if (!sid || !token || !from) return { status: "failed", error: TEXT_NOT_SET_UP };
+  try {
+    const res = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`, {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString("base64")}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({ To: to, From: from, Body: body }).toString(),
+    });
+    const data = (await res.json().catch(() => ({}))) as { sid?: string; message?: string };
+    if (res.ok && data.sid) return { status: "accepted", providerId: data.sid };
+    return { status: "failed", error: `Twilio turned it down: ${data.message ?? `answered ${res.status}`}` };
+  } catch (err) {
+    return { status: "failed", error: `Could not reach Twilio: ${err instanceof Error ? err.message : "network error"}` };
+  }
+}
+
+function chaseText(book: Book, inv: Invoice, days: number, link: string | null) {
+  const first = inv.customer.split(" ")[0] || inv.customer;
+  const shop = book.shop || "us";
+  return `Hi ${first}, a reminder from ${shop}: ${money(inv.amount)} for ${inv.job} is ${days} days past due.${
+    link ? ` See it and pay: ${link}` : ""
+  }${book.phone ? ` Questions: ${book.phone}.` : ""} Reply STOP to stop these texts.`;
+}
+
+/** Hours (owner's local time) when automatic reminders may go out. */
+const CHASE_HOURS = { from: 9, until: 18 };
+
+/**
+ * For every owner who turned on automatic reminders: each unpaid job that has
+ * reached 7, 14 or 30 days past due gets one reminder with its pay link, by email
+ * if the job has an email and by text if it has a phone and texting is set up.
+ * Stops once the job is marked paid or the customer says they paid. Every try is
+ * logged on the job, accepted or not.
+ */
+export async function runChases(now = new Date()) {
+  const sql = await getSql();
+  const rows = await sql<{ user_id: string; tz: string | null }>`
+    select user_id, data->>'timeZone' as tz from jobbook_books where data->>'autoChase' = 'true'`;
+  const result = { owners: rows.length, sent: 0, failed: 0, outsideHours: 0, locked: 0 };
+  for (const { user_id, tz } of rows) {
+    try {
+      const clock = localClock(tz ?? "", now);
+      if (clock.hour < CHASE_HOURS.from || clock.hour >= CHASE_HOURS.until) {
+        result.outsideHours += 1;
+        continue;
+      }
+      if ((await accessFor(user_id)).state === "locked") {
+        result.locked += 1;
+        continue;
+      }
+      const current = await readBook(user_id);
+      if (!current || current.book.sample) continue;
+      const due = current.book.invoices.flatMap((inv) => {
+        const step = nextChase(inv, now);
+        return step ? [{ inv, step }] : [];
+      });
+      for (const { inv, step } of due) {
+        const token = await ensurePayToken(user_id, inv.id);
+        const link = token ? payPageUrl(token) : null;
+        const book = (await readBook(user_id))?.book ?? current.book;
+        const sends: Send[] = [];
+        const at = () => new Date().toISOString();
+        const email = (inv.email ?? "").trim();
+        const phone = e164(inv.phone);
+        if (isEmail(email)) {
+          const r = mailReady()
+            ? await sendMail(email, reminderMail(book, inv, link, now), book, book.ownerEmail)
+            : { status: "failed" as const, error: MAIL_NOT_SET_UP };
+          sends.push({ id: uid(), kind: "reminder", at: at(), to: email, status: r.status, auto: step, channel: "email",
+            ...(r.error ? { error: r.error } : {}), ...(r.providerId ? { providerId: r.providerId } : {}) });
+        }
+        if (phone) {
+          const r = await sendText(phone, chaseText(book, inv, dueStatus(inv, now).past, link));
+          sends.push({ id: uid(), kind: "reminder", at: at(), to: phone, status: r.status, auto: step, channel: "text",
+            ...(r.error ? { error: r.error } : {}), ...(r.providerId ? { providerId: r.providerId } : {}) });
+        }
+        if (!sends.length) {
+          sends.push({ id: uid(), kind: "reminder", at: at(), to: "", status: "failed", auto: step,
+            error: "No customer email or phone on this job, so the automatic reminder had nowhere to go." });
+        }
+        const fresh = (await readBook(user_id))?.book ?? book;
+        fresh.invoices = fresh.invoices.map((i) => (i.id === inv.id ? { ...i, sends: [...i.sends, ...sends] } : i));
+        await writeBook(user_id, fresh);
+        if (sends.some((x) => x.status === "accepted")) result.sent += 1;
+        else result.failed += 1;
+      }
+    } catch (err) {
+      result.failed += 1;
+      console.error("[chase] owner failed", err);
     }
   }
   return result;

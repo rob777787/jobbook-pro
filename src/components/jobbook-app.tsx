@@ -32,7 +32,6 @@ import {
   invoiceAge,
   invoiceNo,
   isEmail,
-  lastSend,
   money,
   owedByCustomer,
   payMethodLabel,
@@ -99,6 +98,7 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
     ready,
     sync,
     mailReady,
+    textReady,
     notes,
     from,
     access,
@@ -416,6 +416,44 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
           {!payMethodsReady(book) ? (
             <p className="text-sm text-out">Add at least one way to pay, or the invoice page will only show the amount and your phone.</p>
           ) : null}
+        </section>
+
+        <section className="flex flex-col gap-3 rounded-lg border border-border bg-surface px-3 py-3">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="font-display text-xl font-semibold tracking-tight">Chase late customers for me</h2>
+              <p className="mt-1 text-sm leading-relaxed text-muted">
+                At 7, 14 and 30 days past due, Jobbook sends the customer one short reminder with their pay link.
+                Only between 9 AM and 6 PM ({tzLabel(book.timeZone)}). It stops when you mark the job paid or the
+                customer says they paid.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={book.autoChase}
+              aria-label="Chase late customers for me"
+              onClick={() => touch({ ...book, autoChase: !book.autoChase })}
+              className={`relative mt-1 h-7 w-12 shrink-0 rounded-full border transition-colors ${
+                book.autoChase ? "border-accent bg-accent" : "border-border bg-bg"
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 size-5 rounded-full transition-all ${
+                  book.autoChase ? "left-6 bg-accent-fg" : "left-0.5 bg-muted"
+                }`}
+              />
+            </button>
+          </div>
+          <p className="text-sm leading-relaxed text-muted">
+            {book.autoChase ? "On. " : "Off. "}
+            By email when the job has the customer's email
+            {mailReady === false ? " (email is not set up on this server yet, so none will go out)" : ""}.{" "}
+            {textReady
+              ? "By text when the job has a phone number."
+              : "Texting is not set up on this server yet, so reminders go by email only."}{" "}
+            Each try shows on the job, sent or not.
+          </p>
         </section>
 
         <section className="flex flex-col gap-3 rounded-lg border border-border bg-surface px-3 py-3">
@@ -1037,13 +1075,16 @@ function NoticeList({
   );
 }
 
-function sendLine(inv: Invoice, kind: "invoice" | "reminder") {
-  const last = lastSend(inv, kind);
+function sendLine(inv: Invoice, kind: "invoice" | "reminder", channel: "email" | "text" = "email") {
+  const last = inv.sends.filter((x) => x.kind === kind && (x.channel ?? "email") === channel).at(-1);
   if (!last) return null;
-  const what = kind === "invoice" ? "Invoice emailed" : "Reminder emailed";
+  const texted = last.channel === "text";
+  const name = kind === "invoice" ? "Invoice" : last.auto ? `${last.auto}-day automatic reminder` : "Reminder";
+  const what = `${name} ${texted ? "texted" : "emailed"}`;
+  const provider = texted ? "Twilio" : "Resend";
   return last.status === "accepted"
-    ? { ok: true, text: `${what} ${whenText(last.at)} to ${last.to}. Resend accepted it.` }
-    : { ok: false, text: `${kind === "invoice" ? "Invoice" : "Reminder"} did not send (${whenText(last.at)}). ${last.error ?? ""}` };
+    ? { ok: true, text: `${what} ${whenText(last.at)} to ${last.to}. ${provider} accepted it.` }
+    : { ok: false, text: `${name} did not send (${whenText(last.at)}). ${last.error ?? ""}` };
 }
 
 function SendButtons({
@@ -1085,7 +1126,7 @@ function SendButtons({
     }
   }
 
-  const lines = [sendLine(inv, "invoice"), sendLine(inv, "reminder")].filter(Boolean) as { ok: boolean; text: string }[];
+  const lines = [sendLine(inv, "invoice"), sendLine(inv, "reminder"), sendLine(inv, "reminder", "text")].filter(Boolean) as { ok: boolean; text: string }[];
   return (
     <div className="flex flex-col gap-2">
       <div className="grid grid-cols-2 gap-2">

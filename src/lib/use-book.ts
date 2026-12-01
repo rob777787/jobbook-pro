@@ -35,6 +35,7 @@ export function useBook(userId: string | null = null) {
   const [ready, setReady] = useState(false);
   const [sync, setSync] = useState<SyncState>("local");
   const [mailReady, setMailReady] = useState<boolean | null>(null);
+  const [textReady, setTextReady] = useState<boolean | null>(null);
   const [notes, setNotes] = useState<OwnerNote[]>([]);
   const [from, setFrom] = useState<FromStatus | null>(null);
   const [access, setAccess] = useState<Access | null>(null);
@@ -88,6 +89,7 @@ export function useBook(userId: string | null = null) {
     setAccess(r.access);
     setStripeReady(r.stripeReady);
     setMailReady(r.mailReady);
+    setTextReady(r.textReady);
     setNotes(r.notes);
     setFrom(r.from);
     setSync("saved");
@@ -209,6 +211,7 @@ export function useBook(userId: string | null = null) {
     ready,
     sync,
     mailReady,
+    textReady,
     notes,
     from,
     access,

@@ -34,6 +34,10 @@ export type Send = {
   status: "accepted" | "failed";
   error?: string;
   providerId?: string;
+  /** Sent by the automatic chase at this many days past due (7, 14 or 30). */
+  auto?: number;
+  /** How it went out. Missing means email (older logs). */
+  channel?: "email" | "text";
 };
 
 export type Invoice = {
@@ -75,6 +79,8 @@ export type Book = {
   payVenmo: string;
   /** Email or phone the owner receives Zelle at. */
   payZelle: string;
+  /** Owner turned on automatic reminders at 7, 14 and 30 days past due. */
+  autoChase: boolean;
   line: string;
   services: [string, string, string];
   sample: boolean;
@@ -177,6 +183,7 @@ function seed(): Book {
     payCardUrl: "",
     payVenmo: "",
     payZelle: "",
+    autoChase: false,
     line: "Driveways, slabs, and small pads. We show up, pour, and leave it finished.",
     services: ["Driveways and aprons", "Patios and backyard slabs", "Small commercial pads"],
     sample: true,
@@ -284,6 +291,7 @@ export function emptyBook(shop = "My company"): Book {
     payCardUrl: "",
     payVenmo: "",
     payZelle: "",
+    autoChase: false,
     line: "",
     services: ["", "", ""],
     sample: false,
@@ -322,6 +330,8 @@ function normalizeSend(raw: unknown): Send | null {
     status: x.status,
     error: typeof x.error === "string" ? x.error : undefined,
     providerId: typeof x.providerId === "string" ? x.providerId : undefined,
+    ...(typeof x.auto === "number" ? { auto: x.auto } : {}),
+    ...(x.channel === "text" || x.channel === "email" ? { channel: x.channel } : {}),
   };
 }
 
@@ -383,6 +393,7 @@ export function normalize(data: Partial<Book> | null | undefined): Book | null {
     payCardUrl: typeof data.payCardUrl === "string" ? data.payCardUrl : "",
     payVenmo: typeof data.payVenmo === "string" ? data.payVenmo : "",
     payZelle: typeof data.payZelle === "string" ? data.payZelle : "",
+    autoChase: data.autoChase === true,
     line: typeof data.line === "string" ? data.line : "",
     services,
     sample: !!data.sample,
@@ -645,4 +656,33 @@ export function safeHttpUrl(url: string) {
 
 export function payMethodsReady(book: Pick<Book, "payCardUrl" | "payVenmo" | "payZelle">) {
   return Boolean(safeHttpUrl(book.payCardUrl) || book.payVenmo.trim() || book.payZelle.trim());
+}
+
+/** Days past due when the automatic chase reminds the customer. */
+export const CHASE_STEPS = [7, 14, 30] as const;
+
+/**
+ * The chase step this job is due for now, or null. Only the latest step reached
+ * goes out (a job found 20 days late gets the 14-day note, not 7 and 14 at once),
+ * and a step is tried once, whatever the result, so a failure never repeats hourly.
+ */
+export function nextChase(inv: Invoice, now = new Date()): number | null {
+  if (inv.paid || inv.claims.length > 0) return null;
+  const due = dueStatus(inv, now);
+  if (!due.overdue) return null;
+  const tried = inv.sends.map((s) => s.auto ?? 0);
+  const highestTried = tried.length ? Math.max(...tried) : 0;
+  const reached = CHASE_STEPS.filter((d) => due.past >= d);
+  const step = reached.at(-1);
+  return step && step > highestTried ? step : null;
+}
+
+/** A phone number as +1XXXXXXXXXX for texting, or null if it doesn't look like one. */
+export function e164(phone: string | undefined) {
+  const raw = (phone ?? "").trim();
+  const digits = raw.replace(/\D/g, "");
+  if (raw.startsWith("+") && digits.length >= 10 && digits.length <= 15) return `+${digits}`;
+  if (digits.length === 10) return `+1${digits}`;
+  if (digits.length === 11 && digits.startsWith("1")) return `+${digits}`;
+  return null;
 }
