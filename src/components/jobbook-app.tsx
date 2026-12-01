@@ -1,14 +1,18 @@
-import { Link } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowDownLeft,
   ArrowUpRight,
   Check,
   Copy,
+  Mail,
+  Pencil,
   Phone,
   Plus,
   Trash2,
 } from "lucide-react";
+import { signOut } from "@/lib/auth/client";
+import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import {
   CATEGORIES,
   type Book,
@@ -22,8 +26,12 @@ import {
   dueStatus,
   emptyBook,
   followLabel,
+  invoiceAge,
   invoiceNo,
+  isEmail,
+  lastSend,
   money,
+  owedByCustomer,
   monthEntries,
   monthLabel,
   noticeText,
@@ -42,8 +50,56 @@ import { useBook } from "@/lib/use-book";
 
 type Panel = "in" | "out" | "owed" | null;
 
+type SendFn = (invoiceId: string, kind: "invoice" | "reminder") => Promise<{ ok: boolean; error: string | null }>;
+
 export function JobbookApp() {
-  const { book, touch: save, replace } = useBook();
+  const navigate = useNavigate();
+  const { user, isPending } = useCurrentUserState();
+  const signedOut = !isPending && (!user || user.isDevFallback);
+
+  useEffect(() => {
+    if (signedOut) void navigate({ to: "/login" });
+  }, [signedOut, navigate]);
+
+  if (isPending || !user || user.isDevFallback) {
+    return (
+      <main className="min-h-dvh bg-bg text-fg">
+        <p className="mx-auto max-w-5xl px-4 pt-10 text-sm text-muted sm:px-8">
+          {isPending ? "Opening your book." : "Sign in to open your book."}
+        </p>
+      </main>
+    );
+  }
+  return <TheBook userId={user.id} signInEmail={user.primaryEmail ?? ""} />;
+}
+
+function whenText(iso: string) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString("en-US", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+const SYNC_TEXT = {
+  local: "Saved on this phone only.",
+  loading: "Opening your book.",
+  saved: "Saved to your account.",
+  saving: "Saving.",
+  offline: "Not saved to your account yet. Check the connection.",
+} as const;
+
+function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string }) {
+  const {
+    book,
+    ready,
+    sync,
+    mailReady,
+    lastNote,
+    imported,
+    touch: save,
+    replace,
+    sendToCustomer,
+    sendOwnerList,
+  } = useBook(userId);
   const [month, setMonth] = useState(currentMonth);
   const [panel, setPanel] = useState<Panel>(null);
   const [copied, setCopied] = useState(false);
@@ -60,6 +116,12 @@ export function JobbookApp() {
   const buckets = useMemo(() => aging(book), [book]);
   const spent = useMemo(() => spentByCategory(rows), [rows]);
   const sheet = book.invoices.find((i) => i.id === sheetId) ?? null;
+  const groups = useMemo(() => owedByCustomer(book), [book]);
+  const lateList = owed.filter((i) => invoiceAge(i.date).late);
+  const waitingList = owed.filter((i) => !invoiceAge(i.date).late);
+  const [editId, setEditId] = useState<string | null>(null);
+  const [listBusy, setListBusy] = useState(false);
+  const [listMsg, setListMsg] = useState("");
 
   function touch(next: Book) {
     save(next);
@@ -91,12 +153,37 @@ export function JobbookApp() {
     amount: number;
     date: string;
     phone: string;
+    email: string;
   }) {
     touch({
       ...book,
-      invoices: [{ id: uid(), ...input, paid: false, followUps: [] }, ...book.invoices],
+      invoices: [{ id: uid(), ...input, paid: false, followUps: [], sends: [] }, ...book.invoices],
     });
     setPanel(null);
+  }
+
+  function editInvoice(
+    id: string,
+    input: { job: string; amount: number; date: string; phone: string; email: string },
+  ) {
+    touch({
+      ...book,
+      invoices: book.invoices.map((i) => (i.id === id && !i.paid ? { ...i, ...input } : i)),
+    });
+    setEditId(null);
+  }
+
+  async function emailList() {
+    setListBusy(true);
+    setListMsg("");
+    try {
+      const r = await sendOwnerList();
+      setListMsg(r.sent ? "Sent to you." : (r.reason ?? "It did not send."));
+    } catch {
+      setListMsg("Could not reach the server. Nothing was sent.");
+    } finally {
+      setListBusy(false);
+    }
   }
 
   function markPaid(id: string) {
@@ -217,6 +304,10 @@ export function JobbookApp() {
               Back to the site
             </Link>
           </p>
+          <p className="text-xs text-subtle" aria-live="polite">
+            {ready ? SYNC_TEXT[sync] : SYNC_TEXT.loading}
+            {imported ? " The book saved on this phone is now on your account." : ""}
+          </p>
         </header>
 
         {book.sample ? (
@@ -226,17 +317,62 @@ export function JobbookApp() {
         ) : null}
 
         <section className="flex flex-col gap-3 rounded-lg border border-border bg-surface px-3 py-3">
-          <h2 className="font-display text-xl font-semibold tracking-tight">Notice</h2>
+          <h2 className="font-display text-xl font-semibold tracking-tight">Who paid and who didn't</h2>
           <p className="text-sm leading-relaxed text-muted">
             {lateCount > 0
-              ? `${lateCount} late. ${owed.length - lateCount} not late yet. ${paid.length} paid.`
+              ? `${lateList.length} late. ${waitingList.length} not late yet. ${paid.length} paid.`
               : owed.length > 0
                 ? `Nobody is late. ${owed.length} still owed. ${paid.length} paid.`
                 : paid.length > 0
                   ? `Nobody owes you. ${paid.length} paid.`
                   : "Nobody owes you."}{" "}
-            This texts you. It does not text the customer.
+            This list is for you. It never goes to a customer.
           </p>
+          <NoticeList title={`Late, 30 days or more`} items={lateList} tail={(i) => `${invoiceAge(i.date).days} days`} late />
+          <NoticeList title="Not late yet" items={waitingList} tail={(i) => `late in ${invoiceAge(i.date).daysUntilLate} days`} />
+          <NoticeList title="Paid" items={paid} tail={(i) => (i.paidOn ? `paid ${i.paidOn.slice(5)}` : "")} />
+
+          <label className="flex flex-col gap-1 text-sm text-muted">
+            Your email, for this list
+            <input
+              type="email"
+              inputMode="email"
+              aria-label="Your email for the list"
+              value={book.ownerEmail}
+              placeholder={signInEmail || "you@example.com"}
+              onChange={(e) => touch({ ...book, ownerEmail: e.target.value })}
+              className="h-11 rounded-md border border-border bg-bg px-3 text-base text-fg outline-none placeholder:text-subtle"
+            />
+          </label>
+          <p className="text-sm leading-relaxed text-muted">
+            {mailReady === false
+              ? "Email is not set up on this server yet, so no list or invoice can go out."
+              : isEmail(book.ownerEmail)
+                ? "Each morning, if something changed, this list is emailed to you. You also get it when a job hits 30 days unpaid."
+                : "Save your email and this list is emailed to you each morning that something changed."}
+          </p>
+          {lastNote ? (
+            <p className={`text-sm ${lastNote.status === "accepted" ? "text-muted" : "text-out"}`}>
+              {lastNote.status === "accepted"
+                ? `Last list emailed to ${lastNote.to} on ${whenText(lastNote.at)}. Resend accepted it.`
+                : `Last list to ${lastNote.to} on ${whenText(lastNote.at)} did not send. ${lastNote.error ?? ""}`}
+            </p>
+          ) : null}
+          <button
+            type="button"
+            disabled={listBusy || !isEmail(book.ownerEmail)}
+            className="flex h-12 items-center justify-center gap-2 rounded-lg border border-border bg-bg text-sm font-medium text-fg disabled:opacity-50"
+            onClick={emailList}
+          >
+            <Mail className="size-4" />
+            {listBusy ? "Sending" : "Email me this list now"}
+          </button>
+          {listMsg ? (
+            <p className={`text-sm ${listMsg === "Sent to you." ? "text-in" : "text-out"}`} aria-live="polite">
+              {listMsg}
+            </p>
+          ) : null}
+
           <label className="flex flex-col gap-1 text-sm text-muted">
             Your number
             <input
@@ -337,16 +473,45 @@ export function JobbookApp() {
               <p className="text-sm text-muted">Nobody owes you right now.</p>
             )}
 
-            <ul className="flex flex-col gap-2">
-              {owed.map((inv) => (
-                <OwedCard
-                  key={inv.id}
-                  inv={inv}
-                  onPaid={() => markPaid(inv.id)}
-                  onFollow={(kind) => logFollowUp(inv.id, kind)}
-                  onRemove={() => removeInvoice(inv.id)}
-                  onInvoice={() => setSheetId(inv.id)}
-                />
+            <ul className="flex flex-col gap-3">
+              {groups.map((g) => (
+                <li key={g.key} className="flex flex-col gap-2">
+                  {g.jobs.length > 1 ? (
+                    <div className="flex items-baseline justify-between gap-3 px-1">
+                      <p className="font-display text-lg font-semibold tracking-tight">
+                        {g.customer} <span className="text-sm font-normal text-muted">· {g.jobs.length} jobs</span>
+                      </p>
+                      <p className="text-sm text-muted">
+                        Owes <span className="font-semibold text-accent">{money(g.owed)}</span>
+                      </p>
+                    </div>
+                  ) : null}
+                  <ul className="flex flex-col gap-2">
+                    {g.jobs.map((inv) =>
+                      editId === inv.id ? (
+                        <li key={inv.id}>
+                          <EditJobForm
+                            inv={inv}
+                            onCancel={() => setEditId(null)}
+                            onSave={(input) => editInvoice(inv.id, input)}
+                          />
+                        </li>
+                      ) : (
+                        <OwedCard
+                          key={inv.id}
+                          inv={inv}
+                          mailReady={mailReady}
+                          onPaid={() => markPaid(inv.id)}
+                          onFollow={(kind) => logFollowUp(inv.id, kind)}
+                          onRemove={() => removeInvoice(inv.id)}
+                          onInvoice={() => setSheetId(inv.id)}
+                          onEdit={() => setEditId(inv.id)}
+                          onSend={sendToCustomer}
+                        />
+                      ),
+                    )}
+                  </ul>
+                </li>
               ))}
             </ul>
 
@@ -477,6 +642,15 @@ export function JobbookApp() {
         <div className="flex flex-col gap-2 pt-2 sm:max-w-sm">
           <button
             type="button"
+            className="h-11 text-sm text-muted"
+            onClick={() => {
+              void signOut("/login").catch(() => undefined);
+            }}
+          >
+            Sign out{signInEmail ? ` (${signInEmail})` : ""}
+          </button>
+          <button
+            type="button"
             className="flex h-12 items-center justify-center gap-2 rounded-lg border border-border bg-surface text-sm font-medium text-fg"
             onClick={copySummary}
           >
@@ -491,7 +665,11 @@ export function JobbookApp() {
                 setConfirmClear(true);
                 return;
               }
-              replace(emptyBook(book.shop.trim() || "My company"));
+              replace({
+                ...emptyBook(book.shop.trim() || "My company"),
+                ownerEmail: book.ownerEmail,
+                notifyPhone: book.notifyPhone,
+              });
               setPanel(null);
               setConfirmClear(false);
             }}
@@ -500,23 +678,150 @@ export function JobbookApp() {
           </button>
         </div>
       </div>
-      {sheet ? <InvoiceSheet book={book} inv={sheet} onClose={() => setSheetId(null)} /> : null}
+      {sheet ? (
+        <InvoiceSheet
+          book={book}
+          inv={sheet}
+          mailReady={mailReady}
+          onSend={sendToCustomer}
+          onClose={() => setSheetId(null)}
+        />
+      ) : null}
     </main>
+  );
+}
+
+function NoticeList({
+  title,
+  items,
+  tail,
+  late,
+}: {
+  title: string;
+  items: Invoice[];
+  tail: (i: Invoice) => string;
+  late?: boolean;
+}) {
+  return (
+    <div className="flex flex-col gap-1">
+      <p className={`text-sm font-medium ${late && items.length ? "text-out" : "text-fg"}`}>{title}</p>
+      {items.length === 0 ? (
+        <p className="text-sm text-subtle">Nobody.</p>
+      ) : (
+        <ul className="flex flex-col gap-0.5 text-sm text-muted">
+          {items.map((i) => (
+            <li key={i.id} className="flex justify-between gap-3">
+              <span className="min-w-0 truncate">
+                {i.customer} · {i.job}
+              </span>
+              <span className="shrink-0">
+                {money(i.amount)}
+                {tail(i) ? ` · ${tail(i)}` : ""}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function sendLine(inv: Invoice, kind: "invoice" | "reminder") {
+  const last = lastSend(inv, kind);
+  if (!last) return null;
+  const what = kind === "invoice" ? "Invoice emailed" : "Reminder emailed";
+  return last.status === "accepted"
+    ? { ok: true, text: `${what} ${whenText(last.at)} to ${last.to}. Resend accepted it.` }
+    : { ok: false, text: `${kind === "invoice" ? "Invoice" : "Reminder"} did not send (${whenText(last.at)}). ${last.error ?? ""}` };
+}
+
+function SendButtons({
+  inv,
+  mailReady,
+  onSend,
+  tone = "dark",
+}: {
+  inv: Invoice;
+  mailReady: boolean | null;
+  onSend: SendFn;
+  tone?: "dark" | "paper";
+}) {
+  const [busy, setBusy] = useState<"invoice" | "reminder" | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const hasEmail = isEmail(inv.email);
+  const btn =
+    tone === "paper"
+      ? "h-11 rounded-md border border-neutral-300 px-3 text-sm disabled:opacity-50"
+      : "flex h-11 items-center justify-center gap-2 rounded-md border border-border text-sm text-fg disabled:opacity-50";
+  const muted = tone === "paper" ? "text-neutral-600" : "text-muted";
+  const bad = tone === "paper" ? "text-red-700" : "text-out";
+  const good = tone === "paper" ? "text-green-800" : "text-in";
+
+  async function go(kind: "invoice" | "reminder") {
+    setBusy(kind);
+    setMsg(null);
+    try {
+      const r = await onSend(inv.id, kind);
+      setMsg(
+        r.ok
+          ? { ok: true, text: kind === "invoice" ? "Invoice sent. Resend accepted it." : "Reminder sent. Resend accepted it." }
+          : { ok: false, text: r.error ?? "It did not send." },
+      );
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error && err.message ? err.message : "Could not reach the server. Nothing was sent." });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const lines = [sendLine(inv, "invoice"), sendLine(inv, "reminder")].filter(Boolean) as { ok: boolean; text: string }[];
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="grid grid-cols-2 gap-2">
+        <button type="button" className={btn} disabled={!hasEmail || busy !== null} onClick={() => go("invoice")}>
+          {busy === "invoice" ? "Sending" : "Email invoice"}
+        </button>
+        <button type="button" className={btn} disabled={!hasEmail || busy !== null} onClick={() => go("reminder")}>
+          {busy === "reminder" ? "Sending" : "Send reminder"}
+        </button>
+      </div>
+      {!hasEmail ? (
+        <p className={`text-sm ${muted}`}>No customer email on this job. Edit the job to add one, then you can email it.</p>
+      ) : mailReady === false ? (
+        <p className={`text-sm ${muted}`}>Email is not set up on this server yet, so pressing these will not send anything.</p>
+      ) : null}
+      {msg ? (
+        <p className={`text-sm ${msg.ok ? good : bad}`} aria-live="polite">
+          {msg.text}
+        </p>
+      ) : null}
+      {lines.map((l) => (
+        <p key={l.text} className={`text-sm ${l.ok ? muted : bad}`}>
+          {l.text}
+        </p>
+      ))}
+    </div>
   );
 }
 
 function OwedCard({
   inv,
+  mailReady,
   onPaid,
   onFollow,
   onRemove,
   onInvoice,
+  onEdit,
+  onSend,
 }: {
   inv: Invoice;
+  mailReady: boolean | null;
   onPaid: () => void;
   onFollow: (kind: FollowKind) => void;
   onRemove: () => void;
   onInvoice: () => void;
+  onEdit: () => void;
+  onSend: SendFn;
 }) {
   const due = dueStatus(inv);
   const last = inv.followUps.slice(-2);
@@ -526,7 +831,10 @@ function OwedCard({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="truncate font-medium text-fg">{inv.customer}</p>
-          <p className="truncate text-sm text-muted">{inv.job}</p>
+          <p className="truncate text-sm text-muted">
+            {inv.job} · {invoiceNo(inv)}
+          </p>
+          {inv.email ? <p className="truncate text-sm text-subtle">{inv.email}</p> : null}
           <p className={`text-sm ${due.overdue ? "text-out" : "text-muted"}`}>
             {inv.disputed ? "Disputed. Unpaid again. " : ""}
             {due.overdue
@@ -561,19 +869,28 @@ function OwedCard({
         <button
           type="button"
           className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-border text-muted"
+          aria-label={`Edit ${inv.customer}, ${inv.job}`}
+          onClick={onEdit}
+        >
+          <Pencil className="size-4" />
+        </button>
+        <button
+          type="button"
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-border text-muted"
           aria-label={`Remove ${inv.customer}`}
           onClick={onRemove}
         >
           <Trash2 className="size-4" />
         </button>
       </div>
+      <SendButtons inv={inv} mailReady={mailReady} onSend={onSend} />
       <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
           className={`h-11 rounded-md border border-border text-sm text-fg ${tel ? "" : "col-span-2"}`}
           onClick={onInvoice}
         >
-          Invoice
+          See invoice
         </button>
         {tel ? (
           <a
@@ -601,6 +918,74 @@ function OwedCard({
         </button>
       </div>
     </li>
+  );
+}
+
+function EditJobForm({
+  inv,
+  onCancel,
+  onSave,
+}: {
+  inv: Invoice;
+  onCancel: () => void;
+  onSave: (input: { job: string; amount: number; date: string; phone: string; email: string }) => void;
+}) {
+  const [job, setJob] = useState(inv.job);
+  const [phone, setPhone] = useState(inv.phone ?? "");
+  const [email, setEmail] = useState(inv.email ?? "");
+  const [amount, setAmount] = useState(String(inv.amount));
+  const [when, setWhen] = useState(inv.date);
+  const [error, setError] = useState("");
+
+  return (
+    <form
+      className="flex flex-col gap-3 rounded-lg border border-accent/60 bg-surface p-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const n = Number(amount);
+        if (!job.trim() || !Number.isFinite(n) || n <= 0 || !when) {
+          setError("Need the job, a date, and an amount above zero.");
+          return;
+        }
+        if (email.trim() && !isEmail(email)) {
+          setError("That email doesn't look right.");
+          return;
+        }
+        onSave({ job: job.trim(), amount: Math.round(n * 100) / 100, date: when, phone: phone.trim(), email: email.trim() });
+      }}
+    >
+      <p className="font-medium text-fg">Edit {inv.customer}</p>
+      <Field label="Job" value={job} onChange={setJob} placeholder="Backyard slab" />
+      <Field label="Phone" value={phone} onChange={setPhone} placeholder="(310) 555-0190" />
+      <Field label="Email" value={email} onChange={setEmail} placeholder="customer@example.com" type="email" />
+      <label className="flex flex-col gap-1 text-sm text-muted">
+        Amount
+        <input
+          inputMode="decimal"
+          value={amount}
+          onChange={(e) => setAmount(e.target.value)}
+          className="h-11 rounded-md border border-border bg-bg px-3 text-base text-fg outline-none"
+        />
+      </label>
+      <label className="flex flex-col gap-1 text-sm text-muted">
+        Job date
+        <input
+          type="date"
+          value={when}
+          onChange={(e) => setWhen(e.target.value)}
+          className="h-11 rounded-md border border-border bg-bg px-3 text-base text-fg outline-none"
+        />
+      </label>
+      {error ? <p className="text-sm text-out">{error}</p> : null}
+      <div className="grid grid-cols-2 gap-2">
+        <button type="button" className="h-11 rounded-md border border-border text-sm text-fg" onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="submit" className="h-11 rounded-md bg-accent text-sm font-semibold text-accent-fg">
+          Save
+        </button>
+      </div>
+    </form>
   );
 }
 
@@ -723,9 +1108,10 @@ function InvoiceForm({
 }: {
   date: string;
   onCancel: () => void;
-  onSave: (input: { customer: string; job: string; amount: number; date: string; phone: string }) => void;
+  onSave: (input: { customer: string; job: string; amount: number; date: string; phone: string; email: string }) => void;
 }) {
   const [customer, setCustomer] = useState("");
+  const [email, setEmail] = useState("");
   const [job, setJob] = useState("");
   const [phone, setPhone] = useState("");
   const [amount, setAmount] = useState("");
@@ -742,18 +1128,24 @@ function InvoiceForm({
           setError("Need a customer, the job, and an amount above zero.");
           return;
         }
+        if (email.trim() && !isEmail(email)) {
+          setError("That email doesn't look right.");
+          return;
+        }
         onSave({
           customer: customer.trim(),
           job: job.trim(),
           amount: Math.round(n * 100) / 100,
           date: when,
           phone: phone.trim(),
+          email: email.trim(),
         });
       }}
     >
       <p className="font-medium text-fg">Who owes you</p>
       <Field label="Customer" value={customer} onChange={setCustomer} placeholder="Alvarez" />
       <Field label="Phone" value={phone} onChange={setPhone} placeholder="(310) 555-0190" />
+      <Field label="Email (for the invoice)" value={email} onChange={setEmail} placeholder="customer@example.com" type="email" />
       <Field label="Job" value={job} onChange={setJob} placeholder="Backyard slab" />
       <label className="flex flex-col gap-1 text-sm text-muted">
         Amount
@@ -787,7 +1179,19 @@ function InvoiceForm({
   );
 }
 
-function InvoiceSheet({ book, inv, onClose }: { book: Book; inv: Invoice; onClose: () => void }) {
+function InvoiceSheet({
+  book,
+  inv,
+  mailReady,
+  onSend,
+  onClose,
+}: {
+  book: Book;
+  inv: Invoice;
+  mailReady: boolean | null;
+  onSend: SendFn;
+  onClose: () => void;
+}) {
   const due = dueStatus(inv);
   return (
     <div className="fixed inset-0 z-30 overflow-y-auto bg-bg/80 px-4 py-8">
@@ -823,6 +1227,7 @@ function InvoiceSheet({ book, inv, onClose }: { book: Book; inv: Invoice; onClos
           <p className="text-xs tracking-widest text-neutral-500 uppercase">Bill to</p>
           <p className="text-lg font-medium">{inv.customer}</p>
           {inv.phone ? <p className="text-sm text-neutral-600">{inv.phone}</p> : null}
+          {inv.email ? <p className="text-sm text-neutral-600">{inv.email}</p> : null}
         </div>
         <div className="border-t border-neutral-200 pt-4">
           <div className="flex items-baseline justify-between gap-4">
@@ -834,8 +1239,13 @@ function InvoiceSheet({ book, inv, onClose }: { book: Book; inv: Invoice; onClos
           </p>
         </div>
         <p className="text-sm leading-relaxed text-neutral-600">
-          Pay the company directly. Jobbook does not take the money and does not email this invoice.
+          Pay {book.shop || "the company"} directly. Jobbook does not take the money.
         </p>
+        {!inv.paid ? (
+          <div className="no-print border-t border-neutral-200 pt-4">
+            <SendButtons inv={inv} mailReady={mailReady} onSend={onSend} tone="paper" />
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -846,16 +1256,19 @@ function Field({
   value,
   onChange,
   placeholder,
+  type = "text",
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
   placeholder: string;
+  type?: string;
 }) {
   return (
     <label className="flex flex-col gap-1 text-sm text-muted">
       {label}
       <input
+        type={type}
         value={value}
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}

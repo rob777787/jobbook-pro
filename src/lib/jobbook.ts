@@ -22,6 +22,20 @@ export type Entry = {
   sourceInvoiceId?: string;
 };
 
+export type SendKind = "invoice" | "reminder";
+
+/** One real attempt to email a customer. Written only by the server. */
+export type Send = {
+  id: string;
+  kind: SendKind;
+  /** ISO time the mail provider answered. */
+  at: string;
+  to: string;
+  status: "accepted" | "failed";
+  error?: string;
+  providerId?: string;
+};
+
 export type Invoice = {
   id: string;
   customer: string;
@@ -32,7 +46,9 @@ export type Invoice = {
   paidOn?: string;
   disputed?: boolean;
   phone?: string;
+  email?: string;
   followUps: FollowUp[];
+  sends: Send[];
 };
 
 export type Book = {
@@ -40,6 +56,7 @@ export type Book = {
   city: string;
   phone: string;
   notifyPhone: string;
+  ownerEmail: string;
   line: string;
   services: [string, string, string];
   sample: boolean;
@@ -136,6 +153,7 @@ function seed(): Book {
     city: "Harbor City",
     phone: "(310) 555-0148",
     notifyPhone: "",
+    ownerEmail: "",
     line: "Driveways, slabs, and small pads. We show up, pour, and leave it finished.",
     services: ["Driveways and aprons", "Patios and backyard slabs", "Small commercial pads"],
     sample: true,
@@ -212,6 +230,7 @@ function seed(): Book {
             note: "",
           },
         ],
+        sends: [],
       },
       {
         id: "i2",
@@ -222,6 +241,7 @@ function seed(): Book {
         paid: false,
         phone: "(310) 555-0172",
         followUps: [],
+        sends: [],
       },
     ],
   };
@@ -233,6 +253,7 @@ export function emptyBook(shop = "My company"): Book {
     city: "",
     phone: "",
     notifyPhone: "",
+    ownerEmail: "",
     line: "",
     services: ["", "", ""],
     sample: false,
@@ -250,6 +271,27 @@ function normalizeFollowUp(raw: unknown): FollowUp | null {
     date: typeof f.date === "string" ? f.date : todayISO(),
     kind: f.kind,
     note: typeof f.note === "string" ? f.note : "",
+  };
+}
+
+export function isEmail(s: string | undefined | null) {
+  return !!s && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s.trim());
+}
+
+function normalizeSend(raw: unknown): Send | null {
+  if (!raw || typeof raw !== "object") return null;
+  const x = raw as Partial<Send>;
+  if (x.kind !== "invoice" && x.kind !== "reminder") return null;
+  if (x.status !== "accepted" && x.status !== "failed") return null;
+  if (typeof x.at !== "string" || typeof x.to !== "string") return null;
+  return {
+    id: typeof x.id === "string" ? x.id : uid(),
+    kind: x.kind,
+    at: x.at,
+    to: x.to,
+    status: x.status,
+    error: typeof x.error === "string" ? x.error : undefined,
+    providerId: typeof x.providerId === "string" ? x.providerId : undefined,
   };
 }
 
@@ -275,11 +317,19 @@ function normalizeInvoice(raw: unknown): Invoice | null {
     paidOn: typeof i.paidOn === "string" ? i.paidOn : undefined,
     disputed: !!i.disputed,
     phone: typeof i.phone === "string" ? i.phone : "",
+    email: typeof i.email === "string" ? i.email : "",
     followUps,
+    sends: Array.isArray(i.sends)
+      ? i.sends.flatMap((x) => {
+          const next = normalizeSend(x);
+          return next ? [next] : [];
+        })
+      : [],
   };
 }
 
-function normalize(data: Partial<Book>): Book | null {
+export function normalize(data: Partial<Book> | null | undefined): Book | null {
+  if (!data || typeof data !== "object") return null;
   if (!Array.isArray(data.entries) || !Array.isArray(data.invoices)) return null;
   const raw = Array.isArray(data.services) ? data.services.filter((s) => typeof s === "string") : [];
   const services: [string, string, string] = [raw[0] ?? "", raw[1] ?? "", raw[2] ?? ""];
@@ -288,6 +338,7 @@ function normalize(data: Partial<Book>): Book | null {
     city: typeof data.city === "string" ? data.city : "",
     phone: typeof data.phone === "string" ? data.phone : "",
     notifyPhone: typeof data.notifyPhone === "string" ? data.notifyPhone : "",
+    ownerEmail: typeof data.ownerEmail === "string" ? data.ownerEmail : "",
     line: typeof data.line === "string" ? data.line : "",
     services,
     sample: !!data.sample,
@@ -297,6 +348,11 @@ function normalize(data: Partial<Book>): Book | null {
       return next ? [next] : [];
     }),
   };
+}
+
+/** The sample book a brand-new account starts with. */
+export function sampleBook(): Book {
+  return seed();
 }
 
 export function loadBook(): Book {
@@ -315,7 +371,36 @@ export function readSaved(): Book | null {
 }
 
 export function writeSaved(book: Book) {
-  localStorage.setItem(KEY, JSON.stringify(book));
+  try {
+    localStorage.setItem(KEY, JSON.stringify(book));
+  } catch {
+    /* storage full or blocked — the account copy still saves */
+  }
+}
+
+export type CustomerGroup = {
+  key: string;
+  customer: string;
+  jobs: Invoice[];
+  owed: number;
+};
+
+/** Unpaid jobs grouped by customer, in the order the list already sorts them. */
+export function owedByCustomer(book: Book, now = new Date()): CustomerGroup[] {
+  const groups = new Map<string, CustomerGroup>();
+  for (const inv of openInvoices(book, now)) {
+    const key = inv.customer.trim().toLowerCase() || inv.id;
+    const g = groups.get(key) ?? { key, customer: inv.customer.trim(), jobs: [], owed: 0 };
+    g.jobs.push(inv);
+    g.owed += inv.amount;
+    groups.set(key, g);
+  }
+  return [...groups.values()];
+}
+
+export function lastSend(inv: Invoice, kind?: SendKind) {
+  const list = kind ? inv.sends.filter((x) => x.kind === kind) : inv.sends;
+  return list[list.length - 1];
 }
 
 export function monthEntries(book: Book, ym: string) {
@@ -451,7 +536,8 @@ export function spentByCategory(entries: Entry[]) {
 
 export function invoiceNo(inv: Invoice) {
   const slug = inv.customer.replace(/[^a-z0-9]/gi, "").slice(0, 6).toUpperCase() || "JOB";
-  return `${inv.date.replace(/-/g, "")}-${slug}`;
+  const tag = inv.id.replace(/[^a-z0-9]/gi, "").slice(-3).toUpperCase();
+  return `${inv.date.replace(/-/g, "")}-${slug}${tag ? `-${tag}` : ""}`;
 }
 
 export function smsHref(phone: string, body: string) {

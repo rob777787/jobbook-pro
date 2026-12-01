@@ -3,9 +3,11 @@ import { Link } from "@tanstack/react-router";
 import { Phone } from "lucide-react";
 import { type Book, recentJobs } from "@/lib/jobbook";
 import { useBook } from "@/lib/use-book";
+import { useCurrentUserState } from "@/lib/auth/use-current-user";
 
 export function SitePage() {
-  const { book, touch } = useBook();
+  const { user } = useCurrentUserState();
+  const { book, touch } = useBook(user && !user.isDevFallback ? user.id : null);
   const [editing, setEditing] = useState(false);
   const jobs = recentJobs(book);
   const services = book.services.map((s) => s.trim()).filter(Boolean);
