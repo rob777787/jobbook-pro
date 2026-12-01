@@ -6,6 +6,11 @@ import {
   Check,
   Camera,
   Copy,
+  Globe,
+  House,
+  Settings as SettingsIcon,
+  Users,
+  Wallet,
   ExternalLink,
   Link2,
   Mail,
@@ -98,6 +103,79 @@ const SYNC_TEXT = {
   offline: "Not saved to your account yet. Check the connection.",
 } as const;
 
+type Tab = "home" | "owed" | "money" | "page" | "settings";
+
+const TABS: { id: Tab; label: string; Icon: typeof House }[] = [
+  { id: "home", label: "Home", Icon: House },
+  { id: "owed", label: "Owed", Icon: Users },
+  { id: "money", label: "Money", Icon: Wallet },
+  { id: "page", label: "My page", Icon: Globe },
+  { id: "settings", label: "Settings", Icon: SettingsIcon },
+];
+
+function TabBar({ tab, onGo, owedCount }: { tab: Tab; onGo: (t: Tab) => void; owedCount: number }) {
+  return (
+    <nav
+      aria-label="Book pages"
+      className="fixed inset-x-0 bottom-0 z-20 border-t border-border bg-bg/95 pb-[env(safe-area-inset-bottom)] backdrop-blur"
+    >
+      <ul className="mx-auto grid max-w-3xl grid-cols-5">
+        {TABS.map(({ id, label, Icon }) => (
+          <li key={id}>
+            <button
+              type="button"
+              aria-current={tab === id ? "page" : undefined}
+              onClick={() => onGo(id)}
+              className={`relative flex h-16 w-full flex-col items-center justify-center gap-1 text-xs ${
+                tab === id ? "font-semibold text-accent" : "text-muted"
+              }`}
+            >
+              <Icon className="size-5" aria-hidden />
+              {label}
+              {id === "owed" && owedCount > 0 ? (
+                <span className="absolute top-2 left-1/2 ml-2 rounded-full bg-accent px-1.5 text-[10px] leading-4 font-semibold text-accent-fg">
+                  {owedCount}
+                </span>
+              ) : null}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  );
+}
+
+function PageTitle({ title, sub }: { title: string; sub: string }) {
+  return (
+    <header className="flex flex-col gap-1">
+      <h1 className="font-display text-3xl font-semibold tracking-tight">{title}</h1>
+      <p className="text-sm leading-relaxed text-muted">{sub}</p>
+    </header>
+  );
+}
+
+function HomeOwedCard({ owed, lateCount, onOpen }: { owed: Invoice[]; lateCount: number; onOpen: () => void }) {
+  const total = owed.reduce((s, i) => s + i.amount, 0);
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface px-4 py-4 text-left"
+    >
+      <div>
+        <p className="text-sm text-muted">Still owed to you</p>
+        <p className="font-display text-2xl font-semibold text-accent">{money(total)}</p>
+        <p className={`text-sm ${lateCount ? "text-out" : "text-muted"}`}>
+          {owed.length === 0
+            ? "Nobody owes you right now."
+            : `${owed.length} ${owed.length === 1 ? "job" : "jobs"}${lateCount ? ` · ${lateCount} late` : ""}`}
+        </p>
+      </div>
+      <span className="text-sm font-medium text-fg">See who ›</span>
+    </button>
+  );
+}
+
 function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string }) {
   const {
     book,
@@ -121,6 +199,21 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
   const pics = usePhotos(userId, saveNow);
   const asks = useReviews(userId, saveNow);
   const [siteCopied, setSiteCopied] = useState(false);
+  const [tab, setTab] = useState<Tab>("home");
+  useEffect(() => {
+    const fromHash = () => {
+      const h = window.location.hash.replace("#", "");
+      setTab(TABS.some((t) => t.id === h) ? (h as Tab) : "home");
+    };
+    fromHash();
+    window.addEventListener("hashchange", fromHash);
+    return () => window.removeEventListener("hashchange", fromHash);
+  }, []);
+  function go(next: Tab) {
+    setTab(next);
+    if (window.location.hash !== `#${next}`) window.history.pushState(null, "", `#${next}`);
+    window.scrollTo({ top: 0 });
+  }
   const [month, setMonth] = useState(currentMonth);
   const [panel, setPanel] = useState<Panel>(null);
   const [copied, setCopied] = useState(false);
@@ -349,564 +442,607 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
 
   return (
     <main className="min-h-dvh bg-bg text-fg">
-      <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 pt-6 pb-16 sm:px-8">
-        <header className="flex flex-col gap-2">
-          <p className="font-display text-xs font-semibold tracking-widest text-accent uppercase">The book</p>
-          <input
-            aria-label="Company name"
-            value={book.shop}
-            onChange={(e) => touch({ ...book, shop: e.target.value })}
-            className="w-full bg-transparent font-display text-3xl font-semibold tracking-tight text-fg outline-none placeholder:text-muted"
-            placeholder="Company name"
-          />
-          <p className="text-sm leading-relaxed text-muted">
-            Money in, money out, and who still owes you. At 30 days a job is late. The notice goes to you, not
-            the customer.{" "}
-            <Link to="/" className="text-fg underline decoration-border underline-offset-4">
-              Back to the site
-            </Link>
-          </p>
-          <p className="text-xs text-subtle" aria-live="polite">
-            {ready ? SYNC_TEXT[sync] : SYNC_TEXT.loading}
-            {imported ? " The book saved on this phone is now on your account." : ""}
-          </p>
-        </header>
-
-        <PlanCard access={access} stripeReady={stripeReady} />
-
-        <VoiceLog
-          onOwed={(x) => addInvoice({ ...x, date: todayISO(), phone: "", email: "" })}
-          onEntry={(x) => addEntry({ ...x, date: todayISO() })}
-        />
-
-        {book.sample ? (
-          <p className="rounded-lg border border-border bg-surface px-3 py-2 text-sm leading-relaxed text-muted">
-            Sample month so you can see the page. Your edits replace it.
-          </p>
-        ) : null}
-
-        <section className="flex flex-col gap-3 rounded-lg border border-border bg-surface px-3 py-3">
-          <h2 className="font-display text-xl font-semibold tracking-tight">Your company on invoices</h2>
-          <Field
-            label="Company name"
-            value={book.shop}
-            onChange={(v) => touch({ ...book, shop: v })}
-            placeholder="North Gate Concrete"
-          />
-          <Field
-            label="Invoices come from (email)"
-            value={book.fromEmail}
-            onChange={(v) => touch({ ...book, fromEmail: v })}
-            placeholder="billing@yourcompany.com"
-            type="email"
-          />
-          <p className={`text-sm leading-relaxed ${from?.mode === "own" ? "text-muted" : "text-out"}`}>
-            {from ? from.note : "Checking how email is set up."}
-          </p>
-          <h3 className="mt-2 font-display text-lg font-semibold tracking-tight">How customers pay you</h3>
-          <p className="text-sm leading-relaxed text-muted">
-            Each invoice gets its own page with these buttons. The money goes straight to you. Jobbook never holds it.
-          </p>
-          <Field
-            label="Your card payment link (Square, Stripe, PayPal)"
-            value={book.payCardUrl}
-            onChange={(v) => touch({ ...book, payCardUrl: v })}
-            placeholder="https://square.link/u/..."
-            type="url"
-          />
-          {book.payCardUrl.trim() && !safeHttpUrl(book.payCardUrl) ? (
-            <p className="text-sm text-out">That link needs to start with https://</p>
-          ) : null}
-          <Field
-            label="Venmo username"
-            value={book.payVenmo}
-            onChange={(v) => touch({ ...book, payVenmo: v })}
-            placeholder="@northgate-concrete"
-          />
-          <Field
-            label="Zelle email or phone"
-            value={book.payZelle}
-            onChange={(v) => touch({ ...book, payZelle: v })}
-            placeholder="billing@yourcompany.com"
-          />
-          {!payMethodsReady(book) ? (
-            <p className="text-sm text-out">Add at least one way to pay, or the invoice page will only show the amount and your phone.</p>
-          ) : null}
-        </section>
-
-        <section className="flex flex-col gap-2 rounded-lg border border-border bg-surface px-3 py-3">
-          <h2 className="font-display text-xl font-semibold tracking-tight">Your public page</h2>
-          {siteUrl ? (
-            <>
-              <p className="text-sm leading-relaxed text-muted">
-                Send this to anyone looking for a quote. It shows your company, what you do, and the before and after
-                photos you add to jobs. It never shows customer names or amounts.
-              </p>
-              <p className="break-all text-sm text-fg">{`${typeof window === "undefined" ? "" : window.location.origin}${siteUrl}`}</p>
-              <div className="grid grid-cols-2 gap-2">
-                <a
-                  href={siteUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex h-11 items-center justify-center gap-2 rounded-md border border-border text-sm text-fg"
-                >
-                  <ExternalLink className="size-4" />
-                  Open it
-                </a>
-                <button
-                  type="button"
-                  className="flex h-11 items-center justify-center gap-2 rounded-md border border-border text-sm text-fg"
-                  onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(`${window.location.origin}${siteUrl}`);
-                      setSiteCopied(true);
-                      window.setTimeout(() => setSiteCopied(false), 2000);
-                    } catch {
-                      /* the address is shown above to copy by hand */
-                    }
-                  }}
-                >
-                  {siteCopied ? <Check className="size-4" /> : <Copy className="size-4" />}
-                  {siteCopied ? "Copied" : "Copy link"}
-                </button>
-              </div>
-            </>
-          ) : (
-            <p className="text-sm text-muted">Your page address is being made. It shows here in a moment.</p>
-          )}
-        </section>
-
-        <section className="flex flex-col gap-3 rounded-lg border border-border bg-surface px-3 py-3">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="font-display text-xl font-semibold tracking-tight">Chase late customers for me</h2>
-              <p className="mt-1 text-sm leading-relaxed text-muted">
-                At 7, 14 and 30 days past due, Jobbook sends the customer one short reminder with their pay link.
-                Only between 9 AM and 6 PM ({tzLabel(book.timeZone)}). It stops when you mark the job paid or the
-                customer says they paid.
-              </p>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={book.autoChase}
-              aria-label="Chase late customers for me"
-              onClick={() => touch({ ...book, autoChase: !book.autoChase })}
-              className={`relative mt-1 h-7 w-12 shrink-0 rounded-full border transition-colors ${
-                book.autoChase ? "border-accent bg-accent" : "border-border bg-bg"
-              }`}
-            >
-              <span
-                className={`absolute top-0.5 size-5 rounded-full transition-all ${
-                  book.autoChase ? "left-6 bg-accent-fg" : "left-0.5 bg-muted"
-                }`}
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 pt-6 pb-28 sm:px-8">
+        {tab === "home" ? (
+          <>
+            <header className="flex flex-col gap-2">
+              <p className="font-display text-xs font-semibold tracking-widest text-accent uppercase">The book</p>
+              <input
+                aria-label="Company name"
+                value={book.shop}
+                onChange={(e) => touch({ ...book, shop: e.target.value })}
+                className="w-full bg-transparent font-display text-3xl font-semibold tracking-tight text-fg outline-none placeholder:text-muted"
+                placeholder="Company name"
               />
-            </button>
-          </div>
-          <p className="text-sm leading-relaxed text-muted">
-            {book.autoChase ? "On. " : "Off. "}
-            By email when the job has the customer's email
-            {mailReady === false ? " (email is not set up on this server yet, so none will go out)" : ""}.{" "}
-            {textReady
-              ? "By text when the job has a phone number."
-              : "Texting is not set up on this server yet, so reminders go by email only."}{" "}
-            Each try shows on the job, sent or not.
-          </p>
-        </section>
-
-        <section className="flex flex-col gap-3 rounded-lg border border-border bg-surface px-3 py-3">
-          <h2 className="font-display text-xl font-semibold tracking-tight">Who paid and who didn't</h2>
-          <p className="text-sm leading-relaxed text-muted">
-            {lateCount > 0
-              ? `${lateList.length} late. ${waitingList.length} not late yet. ${paid.length} paid.`
-              : owed.length > 0
-                ? `Nobody is late. ${owed.length} still owed. ${paid.length} paid.`
-                : paid.length > 0
-                  ? `Nobody owes you. ${paid.length} paid.`
-                  : "Nobody owes you."}{" "}
-            This list is for you. It never goes to a customer.
-          </p>
-          <NoticeList title={`Late, 30 days or more`} items={lateList} tail={(i) => `${invoiceAge(i.date).days} days`} late />
-          <NoticeList title="Not late yet" items={waitingList} tail={(i) => `late in ${invoiceAge(i.date).daysUntilLate} days`} />
-          <NoticeList title="Paid" items={paid} tail={(i) => (i.paidOn ? `paid ${i.paidOn.slice(5)}` : "")} />
-
-          <label className="flex flex-col gap-1 text-sm text-muted">
-            Your email, for this list
-            <input
-              type="email"
-              inputMode="email"
-              aria-label="Your email for the list"
-              value={book.ownerEmail}
-              placeholder={signInEmail || "you@example.com"}
-              onChange={(e) => touch({ ...book, ownerEmail: e.target.value })}
-              className="h-11 rounded-md border border-border bg-bg px-3 text-base text-fg outline-none placeholder:text-subtle"
-            />
-          </label>
-          <p className="text-sm leading-relaxed text-muted">
-            {mailReady === false
-              ? "Email is not set up on this server yet, so no list or invoice can go out."
-              : isEmail(book.ownerEmail)
-                ? `Every day at 7 AM (${tzLabel(book.timeZone)}) this list is emailed to you: who paid since the last note and who is still late. It goes out only if something is unpaid or someone paid.`
-                : "Save your email and this list is emailed to you every day at 7 AM, when something is unpaid or someone paid."}
-          </p>
-          <label className="flex flex-col gap-1 text-sm text-muted">
-            Your time zone, for the 7 AM email
-            <select
-              value={book.timeZone || ""}
-              onChange={(e) => touch({ ...book, timeZone: e.target.value })}
-              className="h-11 rounded-md border border-border bg-bg px-3 text-base text-fg outline-none"
-            >
-              {zoneOptions(book.timeZone).map((z) => (
-                <option key={z} value={z}>
-                  {tzLabel(z)}
-                </option>
-              ))}
-            </select>
-          </label>
-          {notes.length > 0 ? (
-            <div className="flex flex-col gap-1">
-              <p className="text-sm font-medium text-fg">Notes sent to you</p>
-              <ul className="flex flex-col gap-0.5 text-sm">
-                {notes.map((n) => (
-                  <li key={n.at + n.kind} className={n.status === "failed" ? "text-out" : "text-muted"}>
-                    {whenText(n.at)} · {n.kind === "morning" ? "7 AM note" : "You asked"} ·{" "}
-                    {n.status === "accepted"
-                      ? `to ${n.to}, Resend accepted it`
-                      : n.status === "skipped"
-                        ? "not sent, nothing unpaid and nobody paid"
-                        : `did not send. ${n.error ?? ""}`}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-          <button
-            type="button"
-            disabled={listBusy || !isEmail(book.ownerEmail)}
-            className="flex h-12 items-center justify-center gap-2 rounded-lg border border-border bg-bg text-sm font-medium text-fg disabled:opacity-50"
-            onClick={emailList}
-          >
-            <Mail className="size-4" />
-            {listBusy ? "Sending" : "Email me this list now"}
-          </button>
-          {listMsg ? (
-            <p className={`text-sm ${listMsg === "Sent to you." ? "text-in" : "text-out"}`} aria-live="polite">
-              {listMsg}
-            </p>
-          ) : null}
-
-          <label className="flex flex-col gap-1 text-sm text-muted">
-            Your number
-            <input
-              inputMode="tel"
-              aria-label="Your number for the notice"
-              value={book.notifyPhone}
-              placeholder="(310) 555-0148"
-              onChange={(e) => touch({ ...book, notifyPhone: e.target.value })}
-              className="h-11 rounded-md border border-border bg-bg px-3 text-base text-fg outline-none placeholder:text-subtle"
-            />
-          </label>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <a
-              href={smsHref(book.notifyPhone, noticeText(book))}
-              className="flex h-12 items-center justify-center rounded-lg bg-accent text-sm font-semibold text-accent-fg"
-            >
-              Text me who paid
-            </a>
-            <button
-              type="button"
-              className="flex h-12 items-center justify-center gap-2 rounded-lg border border-border bg-bg text-sm font-medium text-fg"
-              onClick={copyNotice}
-            >
-              {noticeCopied ? <Check className="size-4 text-in" /> : <Copy className="size-4" />}
-              {noticeCopied ? "Copied" : "Copy the notice"}
-            </button>
-          </div>
-        </section>
-
-        <div className="flex items-center justify-center gap-4">
-          <button
-            type="button"
-            className="flex h-11 w-11 items-center justify-center rounded-md border border-border bg-surface text-fg"
-            aria-label="Previous month"
-            onClick={() => setMonth((m) => shiftMonth(m, -1))}
-          >
-            <span aria-hidden className="font-display text-lg">
-              ‹
-            </span>
-          </button>
-          <p className="font-display text-lg font-semibold tracking-tight">{monthLabel(month)}</p>
-          <button
-            type="button"
-            className="flex h-11 w-11 items-center justify-center rounded-md border border-border bg-surface text-fg"
-            aria-label="Next month"
-            onClick={() => setMonth((m) => shiftMonth(m, 1))}
-          >
-            <span aria-hidden className="font-display text-lg">
-              ›
-            </span>
-          </button>
-        </div>
-
-        <section className="grid min-w-0 grid-cols-3 gap-2 sm:gap-3">
-          <Stat label="Came in" value={money(t.cameIn)} tone="in" />
-          <Stat label="Went out" value={money(t.wentOut)} tone="out" />
-          <Stat label="Left" value={money(t.left)} tone={t.left < 0 ? "out" : "fg"} />
-        </section>
-
-        <section className="flex flex-col gap-2">
-          <div className="flex items-end justify-between gap-3">
-            <h2 className="font-display text-xl font-semibold tracking-tight">How late the money is</h2>
-            <p className="text-sm text-muted">Due 30 days after the job</p>
-          </div>
-          <ul className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-            {buckets.map((b) => (
-              <li key={b.id} className="min-w-0 rounded-lg border border-border bg-surface px-3 py-3">
-                <p className="text-xs text-muted">{b.label}</p>
-                <p className={`mt-1 font-display text-sm font-semibold sm:text-lg ${b.id === "current" ? "text-fg" : b.count ? "text-out" : "text-muted"}`}>
-                  {money(b.amount)}
+              <p className="text-sm leading-relaxed text-muted">
+                  <Link to="/" className="text-fg underline decoration-border underline-offset-4">
+                    Back to the site
+                  </Link>
                 </p>
-                <p className="text-xs text-subtle">{b.count === 1 ? "1 job" : `${b.count} jobs`}</p>
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-2">
-          <section className="flex flex-col gap-3">
-            <div className="flex items-end justify-between gap-3">
-              <h2 className="font-display text-xl font-semibold tracking-tight">Still owed</h2>
-              <p className="text-sm text-muted">{money(owed.reduce((s, i) => s + i.amount, 0))}</p>
-            </div>
-
-            {callFirst && firstAge ? (
-              <div className="flex items-start gap-3 rounded-lg border border-border bg-surface-2 px-3 py-3">
-                <Phone className="mt-0.5 size-4 shrink-0 text-accent" aria-hidden />
-                <p className="text-sm leading-relaxed text-fg">
-                  Call {callFirst.customer} first. {callFirst.job} is {money(callFirst.amount)}.{" "}
-                  {firstAge.overdue
-                    ? `Past due ${firstAge.past} days.`
-                    : firstAge.past === 0
-                      ? "Due today."
-                      : `Due in ${-firstAge.past} days.`}
-                </p>
-              </div>
-            ) : (
-              <p className="text-sm text-muted">Nobody owes you right now.</p>
-            )}
-
-            <ul className="flex flex-col gap-3">
-              {groups.map((g) => (
-                <li key={g.key} className="flex flex-col gap-2">
-                  {g.jobs.length > 1 ? (
-                    <div className="flex items-baseline justify-between gap-3 px-1">
-                      <p className="font-display text-lg font-semibold tracking-tight">
-                        {g.customer} <span className="text-sm font-normal text-muted">· {g.jobs.length} jobs</span>
-                      </p>
-                      <p className="text-sm text-muted">
-                        Owes <span className="font-semibold text-accent">{money(g.owed)}</span>
-                      </p>
-                    </div>
-                  ) : null}
-                  <ul className="flex flex-col gap-2">
-                    {g.jobs.map((inv) =>
-                      editId === inv.id ? (
-                        <li key={inv.id}>
-                          <EditJobForm
-                            inv={inv}
-                            onCancel={() => setEditId(null)}
-                            onSave={(input) => editInvoice(inv.id, input)}
-                          />
-                        </li>
-                      ) : (
-                        <OwedCard
-                          key={inv.id}
-                          inv={inv}
-                          mailReady={mailReady}
-                          onPaid={() => markPaid(inv.id)}
-                          onFollow={(kind) => logFollowUp(inv.id, kind)}
-                          onRemove={() => removeInvoice(inv.id)}
-                          onInvoice={() => setSheetId(inv.id)}
-                          onEdit={() => setEditId(inv.id)}
-                          onSend={sendToCustomer}
-                          shop={book.shop}
-                          payLink={payLink}
-                          onTexted={() => logFollowUp(inv.id, "texted", "Opened a text with the pay link")}
-                        >
-                          <JobPhotos inv={inv} pics={pics} />
-                        </OwedCard>
-                      ),
-                    )}
-                  </ul>
-                </li>
-              ))}
-            </ul>
-
-            {panel === "owed" ? (
-              <InvoiceForm date={defaultDateFor(month)} onCancel={() => setPanel(null)} onSave={addInvoice} />
-            ) : (
+              <p className="text-xs text-subtle" aria-live="polite">
+                {ready ? SYNC_TEXT[sync] : SYNC_TEXT.loading}
+                {imported ? " The book saved on this phone is now on your account." : ""}
+              </p>
+            </header>
+            <PlanCard access={access} stripeReady={stripeReady} />
+            <VoiceLog
+              onOwed={(x) => addInvoice({ ...x, date: todayISO(), phone: "", email: "" })}
+              onEntry={(x) => addEntry({ ...x, date: todayISO() })}
+            />
+            {book.sample ? (
+              <p className="rounded-lg border border-border bg-surface px-3 py-2 text-sm leading-relaxed text-muted">
+                Sample month so you can see the page. Your edits replace it.
+              </p>
+            ) : null}
+            <HomeOwedCard owed={owed} lateCount={lateCount} onOpen={() => go("owed")} />
+            <div className="flex items-center justify-center gap-4">
               <button
                 type="button"
-                className="flex h-12 items-center justify-center gap-2 rounded-lg border border-border bg-surface text-sm font-medium text-fg"
-                onClick={() => setPanel("owed")}
+                className="flex h-11 w-11 items-center justify-center rounded-md border border-border bg-surface text-fg"
+                aria-label="Previous month"
+                onClick={() => setMonth((m) => shiftMonth(m, -1))}
               >
-                <Plus className="size-4" />
-                Add who owes you
+                <span aria-hidden className="font-display text-lg">
+                  ‹
+                </span>
               </button>
-            )}
-
-            {paid.length > 0 ? (
-              <div className="mt-2 flex flex-col gap-2">
-                <h3 className="font-display text-lg font-semibold tracking-tight">Paid</h3>
-                <ul className="flex flex-col gap-2">
-                  {paid.map((inv) => (
-                    <li
-                      key={inv.id}
-                      className="flex flex-col gap-2 rounded-lg border border-border bg-surface px-3 py-3"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <p className="truncate font-medium text-fg">{inv.customer}</p>
-                          <p className="truncate text-sm text-muted">
-                            {inv.job}
-                            {inv.paidOn ? ` · paid ${inv.paidOn.slice(5)}` : ""}
-                          </p>
-                        </div>
-                        <p className="font-display text-lg font-semibold text-in">{money(inv.amount)}</p>
-                      </div>
-                      <button
-                        type="button"
-                        className="h-11 rounded-md border border-border text-sm text-fg"
-                        onClick={() => dispute(inv.id)}
-                      >
-                        Card was disputed
-                      </button>
-                      <ReviewAsk inv={inv} shop={book.shop} asks={asks} mailReady={mailReady} />
-                      <JobPhotos inv={inv} pics={pics} />
-                    </li>
-                  ))}
-                </ul>
+              <p className="font-display text-lg font-semibold tracking-tight">{monthLabel(month)}</p>
+              <button
+                type="button"
+                className="flex h-11 w-11 items-center justify-center rounded-md border border-border bg-surface text-fg"
+                aria-label="Next month"
+                onClick={() => setMonth((m) => shiftMonth(m, 1))}
+              >
+                <span aria-hidden className="font-display text-lg">
+                  ›
+                </span>
+              </button>
+            </div>
+            <section className="grid min-w-0 grid-cols-3 gap-2 sm:gap-3">
+              <Stat label="Came in" value={money(t.cameIn)} tone="in" />
+              <Stat label="Went out" value={money(t.wentOut)} tone="out" />
+              <Stat label="Left" value={money(t.left)} tone={t.left < 0 ? "out" : "fg"} />
+            </section>
+            <section className="flex flex-col gap-2">
+              <div className="flex items-end justify-between gap-3">
+                <h2 className="font-display text-xl font-semibold tracking-tight">How late the money is</h2>
+                <p className="text-sm text-muted">Due 30 days after the job</p>
               </div>
-            ) : null}
-          </section>
-
-          <section className="flex flex-col gap-3">
-            <h2 className="font-display text-xl font-semibold tracking-tight">This month</h2>
-            {spent.length > 0 ? (
-              <ul className="flex flex-col gap-1">
-                {spent.map((c) => (
-                  <li key={c.id} className="flex items-baseline justify-between gap-3 text-sm">
-                    <span className="text-muted">{c.label}</span>
-                    <span className="font-medium text-out">{money(c.amount)}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-            {rows.length === 0 ? (
-              <p className="text-sm text-muted">Nothing logged in {monthLabel(month)} yet.</p>
-            ) : (
-              <ul className="flex flex-col">
-                {rows.map((e) => (
-                  <li key={e.id} className="flex items-center gap-3 border-b border-border py-3 last:border-b-0">
-                    {e.direction === "in" ? (
-                      <ArrowDownLeft className="size-4 shrink-0 text-in" aria-hidden />
-                    ) : (
-                      <ArrowUpRight className="size-4 shrink-0 text-out" aria-hidden />
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-fg">{e.who}</p>
-                      <p className="truncate text-sm text-muted">
-                        {e.date.slice(5)} · {e.what} · {categoryLabel(e.category)}
-                      </p>
-                    </div>
-                    <p
-                      className={`shrink-0 font-display text-sm font-semibold sm:text-lg ${e.direction === "in" ? "text-in" : "text-out"}`}
-                    >
-                      {e.direction === "in" ? "+" : "−"}
-                      {money(e.amount)}
+              <ul className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                {buckets.map((b) => (
+                  <li key={b.id} className="min-w-0 rounded-lg border border-border bg-surface px-3 py-3">
+                    <p className="text-xs text-muted">{b.label}</p>
+                    <p className={`mt-1 font-display text-sm font-semibold sm:text-lg ${b.id === "current" ? "text-fg" : b.count ? "text-out" : "text-muted"}`}>
+                      {money(b.amount)}
                     </p>
-                    <button
-                      type="button"
-                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted"
-                      aria-label={`Delete ${e.what}`}
-                      onClick={() => removeEntry(e.id)}
-                    >
-                      <Trash2 className="size-4" />
-                    </button>
+                    <p className="text-xs text-subtle">{b.count === 1 ? "1 job" : `${b.count} jobs`}</p>
                   </li>
                 ))}
               </ul>
-            )}
+            </section>
+          </>
+        ) : null}
 
-            {panel === "in" || panel === "out" ? (
-              <EntryForm
-                direction={panel}
-                date={defaultDateFor(month)}
-                onCancel={() => setPanel(null)}
-                onSave={addEntry}
-              />
-            ) : (
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  className="flex h-12 items-center justify-center gap-2 rounded-lg bg-accent text-sm font-semibold text-accent-fg"
-                  onClick={() => setPanel("in")}
-                >
-                  <ArrowDownLeft className="size-4" />
-                  Money in
-                </button>
+        {tab === "owed" ? (
+          <>
+            <PageTitle title="Who owes you" sub="Text the invoice, send reminders, add photos, and ask for reviews when it's paid." />
+            <section className="flex flex-col gap-3">
+              <div className="flex items-end justify-between gap-3">
+                <h2 className="font-display text-xl font-semibold tracking-tight">Still owed</h2>
+                <p className="text-sm text-muted">{money(owed.reduce((s, i) => s + i.amount, 0))}</p>
+              </div>
+
+              {callFirst && firstAge ? (
+                <div className="flex items-start gap-3 rounded-lg border border-border bg-surface-2 px-3 py-3">
+                  <Phone className="mt-0.5 size-4 shrink-0 text-accent" aria-hidden />
+                  <p className="text-sm leading-relaxed text-fg">
+                    Call {callFirst.customer} first. {callFirst.job} is {money(callFirst.amount)}.{" "}
+                    {firstAge.overdue
+                      ? `Past due ${firstAge.past} days.`
+                      : firstAge.past === 0
+                        ? "Due today."
+                        : `Due in ${-firstAge.past} days.`}
+                  </p>
+                </div>
+              ) : (
+                <p className="text-sm text-muted">Nobody owes you right now.</p>
+              )}
+
+              <ul className="flex flex-col gap-3">
+                {groups.map((g) => (
+                  <li key={g.key} className="flex flex-col gap-2">
+                    {g.jobs.length > 1 ? (
+                      <div className="flex items-baseline justify-between gap-3 px-1">
+                        <p className="font-display text-lg font-semibold tracking-tight">
+                          {g.customer} <span className="text-sm font-normal text-muted">· {g.jobs.length} jobs</span>
+                        </p>
+                        <p className="text-sm text-muted">
+                          Owes <span className="font-semibold text-accent">{money(g.owed)}</span>
+                        </p>
+                      </div>
+                    ) : null}
+                    <ul className="flex flex-col gap-2">
+                      {g.jobs.map((inv) =>
+                        editId === inv.id ? (
+                          <li key={inv.id}>
+                            <EditJobForm
+                              inv={inv}
+                              onCancel={() => setEditId(null)}
+                              onSave={(input) => editInvoice(inv.id, input)}
+                            />
+                          </li>
+                        ) : (
+                          <OwedCard
+                            key={inv.id}
+                            inv={inv}
+                            mailReady={mailReady}
+                            onPaid={() => markPaid(inv.id)}
+                            onFollow={(kind) => logFollowUp(inv.id, kind)}
+                            onRemove={() => removeInvoice(inv.id)}
+                            onInvoice={() => setSheetId(inv.id)}
+                            onEdit={() => setEditId(inv.id)}
+                            onSend={sendToCustomer}
+                            shop={book.shop}
+                            payLink={payLink}
+                            onTexted={() => logFollowUp(inv.id, "texted", "Opened a text with the pay link")}
+                          >
+                            <JobPhotos inv={inv} pics={pics} />
+                          </OwedCard>
+                        ),
+                      )}
+                    </ul>
+                  </li>
+                ))}
+              </ul>
+
+              {panel === "owed" ? (
+                <InvoiceForm date={defaultDateFor(month)} onCancel={() => setPanel(null)} onSave={addInvoice} />
+              ) : (
                 <button
                   type="button"
                   className="flex h-12 items-center justify-center gap-2 rounded-lg border border-border bg-surface text-sm font-medium text-fg"
-                  onClick={() => setPanel("out")}
+                  onClick={() => setPanel("owed")}
                 >
-                  <ArrowUpRight className="size-4" />
-                  Money out
+                  <Plus className="size-4" />
+                  Add who owes you
+                </button>
+              )}
+
+              {paid.length > 0 ? (
+                <div className="mt-2 flex flex-col gap-2">
+                  <h3 className="font-display text-lg font-semibold tracking-tight">Paid</h3>
+                  <ul className="flex flex-col gap-2">
+                    {paid.map((inv) => (
+                      <li
+                        key={inv.id}
+                        className="flex flex-col gap-2 rounded-lg border border-border bg-surface px-3 py-3"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="truncate font-medium text-fg">{inv.customer}</p>
+                            <p className="truncate text-sm text-muted">
+                              {inv.job}
+                              {inv.paidOn ? ` · paid ${inv.paidOn.slice(5)}` : ""}
+                            </p>
+                          </div>
+                          <p className="font-display text-lg font-semibold text-in">{money(inv.amount)}</p>
+                        </div>
+                        <button
+                          type="button"
+                          className="h-11 rounded-md border border-border text-sm text-fg"
+                          onClick={() => dispute(inv.id)}
+                        >
+                          Card was disputed
+                        </button>
+                        <ReviewAsk inv={inv} shop={book.shop} asks={asks} mailReady={mailReady} />
+                        <JobPhotos inv={inv} pics={pics} />
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+            </section>
+          </>
+        ) : null}
+
+        {tab === "money" ? (
+          <>
+            <PageTitle title="Money in and out" sub="What came in and what went out, month by month." />
+            <div className="flex items-center justify-center gap-4">
+              <button
+                type="button"
+                className="flex h-11 w-11 items-center justify-center rounded-md border border-border bg-surface text-fg"
+                aria-label="Previous month"
+                onClick={() => setMonth((m) => shiftMonth(m, -1))}
+              >
+                <span aria-hidden className="font-display text-lg">
+                  ‹
+                </span>
+              </button>
+              <p className="font-display text-lg font-semibold tracking-tight">{monthLabel(month)}</p>
+              <button
+                type="button"
+                className="flex h-11 w-11 items-center justify-center rounded-md border border-border bg-surface text-fg"
+                aria-label="Next month"
+                onClick={() => setMonth((m) => shiftMonth(m, 1))}
+              >
+                <span aria-hidden className="font-display text-lg">
+                  ›
+                </span>
+              </button>
+            </div>
+            <section className="grid min-w-0 grid-cols-3 gap-2 sm:gap-3">
+              <Stat label="Came in" value={money(t.cameIn)} tone="in" />
+              <Stat label="Went out" value={money(t.wentOut)} tone="out" />
+              <Stat label="Left" value={money(t.left)} tone={t.left < 0 ? "out" : "fg"} />
+            </section>
+            <section className="flex flex-col gap-3">
+              <h2 className="font-display text-xl font-semibold tracking-tight">This month</h2>
+              {spent.length > 0 ? (
+                <ul className="flex flex-col gap-1">
+                  {spent.map((c) => (
+                    <li key={c.id} className="flex items-baseline justify-between gap-3 text-sm">
+                      <span className="text-muted">{c.label}</span>
+                      <span className="font-medium text-out">{money(c.amount)}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              {rows.length === 0 ? (
+                <p className="text-sm text-muted">Nothing logged in {monthLabel(month)} yet.</p>
+              ) : (
+                <ul className="flex flex-col">
+                  {rows.map((e) => (
+                    <li key={e.id} className="flex items-center gap-3 border-b border-border py-3 last:border-b-0">
+                      {e.direction === "in" ? (
+                        <ArrowDownLeft className="size-4 shrink-0 text-in" aria-hidden />
+                      ) : (
+                        <ArrowUpRight className="size-4 shrink-0 text-out" aria-hidden />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-fg">{e.who}</p>
+                        <p className="truncate text-sm text-muted">
+                          {e.date.slice(5)} · {e.what} · {categoryLabel(e.category)}
+                        </p>
+                      </div>
+                      <p
+                        className={`shrink-0 font-display text-sm font-semibold sm:text-lg ${e.direction === "in" ? "text-in" : "text-out"}`}
+                      >
+                        {e.direction === "in" ? "+" : "−"}
+                        {money(e.amount)}
+                      </p>
+                      <button
+                        type="button"
+                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted"
+                        aria-label={`Delete ${e.what}`}
+                        onClick={() => removeEntry(e.id)}
+                      >
+                        <Trash2 className="size-4" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {panel === "in" || panel === "out" ? (
+                <EntryForm
+                  direction={panel}
+                  date={defaultDateFor(month)}
+                  onCancel={() => setPanel(null)}
+                  onSave={addEntry}
+                />
+              ) : (
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    className="flex h-12 items-center justify-center gap-2 rounded-lg bg-accent text-sm font-semibold text-accent-fg"
+                    onClick={() => setPanel("in")}
+                  >
+                    <ArrowDownLeft className="size-4" />
+                    Money in
+                  </button>
+                  <button
+                    type="button"
+                    className="flex h-12 items-center justify-center gap-2 rounded-lg border border-border bg-surface text-sm font-medium text-fg"
+                    onClick={() => setPanel("out")}
+                  >
+                    <ArrowUpRight className="size-4" />
+                    Money out
+                  </button>
+                </div>
+              )}
+            </section>
+          </>
+        ) : null}
+
+        {tab === "page" ? (
+          <>
+            <PageTitle title="My page" sub="What customers see when you send them your link." />
+            <section className="flex flex-col gap-2 rounded-lg border border-border bg-surface px-3 py-3">
+              <h2 className="font-display text-xl font-semibold tracking-tight">Your public page</h2>
+              {siteUrl ? (
+                <>
+                  <p className="text-sm leading-relaxed text-muted">
+                    Send this to anyone looking for a quote. It shows your company, what you do, and the before and after
+                    photos you add to jobs. It never shows customer names or amounts.
+                  </p>
+                  <p className="break-all text-sm text-fg">{`${typeof window === "undefined" ? "" : window.location.origin}${siteUrl}`}</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <a
+                      href={siteUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex h-11 items-center justify-center gap-2 rounded-md border border-border text-sm text-fg"
+                    >
+                      <ExternalLink className="size-4" />
+                      Open it
+                    </a>
+                    <button
+                      type="button"
+                      className="flex h-11 items-center justify-center gap-2 rounded-md border border-border text-sm text-fg"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(`${window.location.origin}${siteUrl}`);
+                          setSiteCopied(true);
+                          window.setTimeout(() => setSiteCopied(false), 2000);
+                        } catch {
+                          /* the address is shown above to copy by hand */
+                        }
+                      }}
+                    >
+                      {siteCopied ? <Check className="size-4" /> : <Copy className="size-4" />}
+                      {siteCopied ? "Copied" : "Copy link"}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <p className="text-sm text-muted">Your page address is being made. It shows here in a moment.</p>
+              )}
+            </section>
+            <ReviewsList asks={asks} book={book} />
+          </>
+        ) : null}
+
+        {tab === "settings" ? (
+          <>
+            <PageTitle title="Settings" sub="Your company, how you get paid, and reminders." />
+            <PlanCard access={access} stripeReady={stripeReady} />
+            <section className="flex flex-col gap-3 rounded-lg border border-border bg-surface px-3 py-3">
+              <h2 className="font-display text-xl font-semibold tracking-tight">Your company on invoices</h2>
+              <Field
+                label="Company name"
+                value={book.shop}
+                onChange={(v) => touch({ ...book, shop: v })}
+                placeholder="North Gate Concrete"
+              />
+              <Field
+                label="Invoices come from (email)"
+                value={book.fromEmail}
+                onChange={(v) => touch({ ...book, fromEmail: v })}
+                placeholder="billing@yourcompany.com"
+                type="email"
+              />
+              <p className={`text-sm leading-relaxed ${from?.mode === "own" ? "text-muted" : "text-out"}`}>
+                {from ? from.note : "Checking how email is set up."}
+              </p>
+              <h3 className="mt-2 font-display text-lg font-semibold tracking-tight">How customers pay you</h3>
+              <p className="text-sm leading-relaxed text-muted">
+                Each invoice gets its own page with these buttons. The money goes straight to you. Jobbook never holds it.
+              </p>
+              <Field
+                label="Your card payment link (Square, Stripe, PayPal)"
+                value={book.payCardUrl}
+                onChange={(v) => touch({ ...book, payCardUrl: v })}
+                placeholder="https://square.link/u/..."
+                type="url"
+              />
+              {book.payCardUrl.trim() && !safeHttpUrl(book.payCardUrl) ? (
+                <p className="text-sm text-out">That link needs to start with https://</p>
+              ) : null}
+              <Field
+                label="Venmo username"
+                value={book.payVenmo}
+                onChange={(v) => touch({ ...book, payVenmo: v })}
+                placeholder="@northgate-concrete"
+              />
+              <Field
+                label="Zelle email or phone"
+                value={book.payZelle}
+                onChange={(v) => touch({ ...book, payZelle: v })}
+                placeholder="billing@yourcompany.com"
+              />
+              {!payMethodsReady(book) ? (
+                <p className="text-sm text-out">Add at least one way to pay, or the invoice page will only show the amount and your phone.</p>
+              ) : null}
+            </section>
+            <section className="flex flex-col gap-3 rounded-lg border border-border bg-surface px-3 py-3">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-xl font-semibold tracking-tight">Chase late customers for me</h2>
+                  <p className="mt-1 text-sm leading-relaxed text-muted">
+                    At 7, 14 and 30 days past due, Jobbook sends the customer one short reminder with their pay link.
+                    Only between 9 AM and 6 PM ({tzLabel(book.timeZone)}). It stops when you mark the job paid or the
+                    customer says they paid.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={book.autoChase}
+                  aria-label="Chase late customers for me"
+                  onClick={() => touch({ ...book, autoChase: !book.autoChase })}
+                  className={`relative mt-1 h-7 w-12 shrink-0 rounded-full border transition-colors ${
+                    book.autoChase ? "border-accent bg-accent" : "border-border bg-bg"
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 size-5 rounded-full transition-all ${
+                      book.autoChase ? "left-6 bg-accent-fg" : "left-0.5 bg-muted"
+                    }`}
+                  />
                 </button>
               </div>
-            )}
-          </section>
-        </div>
+              <p className="text-sm leading-relaxed text-muted">
+                {book.autoChase ? "On. " : "Off. "}
+                By email when the job has the customer's email
+                {mailReady === false ? " (email is not set up on this server yet, so none will go out)" : ""}.{" "}
+                {textReady
+                  ? "By text when the job has a phone number."
+                  : "Texting is not set up on this server yet, so reminders go by email only."}{" "}
+                Each try shows on the job, sent or not.
+              </p>
+            </section>
+            <section className="flex flex-col gap-3 rounded-lg border border-border bg-surface px-3 py-3">
+              <h2 className="font-display text-xl font-semibold tracking-tight">Who paid and who didn't</h2>
+              <p className="text-sm leading-relaxed text-muted">
+                {lateCount > 0
+                  ? `${lateList.length} late. ${waitingList.length} not late yet. ${paid.length} paid.`
+                  : owed.length > 0
+                    ? `Nobody is late. ${owed.length} still owed. ${paid.length} paid.`
+                    : paid.length > 0
+                      ? `Nobody owes you. ${paid.length} paid.`
+                      : "Nobody owes you."}{" "}
+                This list is for you. It never goes to a customer.
+              </p>
+              <NoticeList title={`Late, 30 days or more`} items={lateList} tail={(i) => `${invoiceAge(i.date).days} days`} late />
+              <NoticeList title="Not late yet" items={waitingList} tail={(i) => `late in ${invoiceAge(i.date).daysUntilLate} days`} />
+              <NoticeList title="Paid" items={paid} tail={(i) => (i.paidOn ? `paid ${i.paidOn.slice(5)}` : "")} />
 
-        <div className="flex flex-col gap-2 pt-2 sm:max-w-sm">
-          <button
-            type="button"
-            className="h-11 text-sm text-muted"
-            onClick={() => {
-              void signOut("/login").catch(() => undefined);
-            }}
-          >
-            Sign out{signInEmail ? ` (${signInEmail})` : ""}
-          </button>
-          <button
-            type="button"
-            className="flex h-12 items-center justify-center gap-2 rounded-lg border border-border bg-surface text-sm font-medium text-fg"
-            onClick={copySummary}
-          >
-            {copied ? <Check className="size-4 text-in" /> : <Copy className="size-4" />}
-            {copied ? "Copied" : "Copy the one-page summary"}
-          </button>
-          <button
-            type="button"
-            className="h-11 text-sm text-muted"
-            onClick={() => {
-              if (!confirmClear) {
-                setConfirmClear(true);
-                return;
-              }
-              replace({
-                ...emptyBook(book.shop.trim() || "My company"),
-                ownerEmail: book.ownerEmail,
-                notifyPhone: book.notifyPhone,
-              });
-              setPanel(null);
-              setConfirmClear(false);
-            }}
-          >
-            {confirmClear ? "Tap again to erase everything" : "Start fresh"}
-          </button>
-        </div>
+              <label className="flex flex-col gap-1 text-sm text-muted">
+                Your email, for this list
+                <input
+                  type="email"
+                  inputMode="email"
+                  aria-label="Your email for the list"
+                  value={book.ownerEmail}
+                  placeholder={signInEmail || "you@example.com"}
+                  onChange={(e) => touch({ ...book, ownerEmail: e.target.value })}
+                  className="h-11 rounded-md border border-border bg-bg px-3 text-base text-fg outline-none placeholder:text-subtle"
+                />
+              </label>
+              <p className="text-sm leading-relaxed text-muted">
+                {mailReady === false
+                  ? "Email is not set up on this server yet, so no list or invoice can go out."
+                  : isEmail(book.ownerEmail)
+                    ? `Every day at 7 AM (${tzLabel(book.timeZone)}) this list is emailed to you: who paid since the last note and who is still late. It goes out only if something is unpaid or someone paid.`
+                    : "Save your email and this list is emailed to you every day at 7 AM, when something is unpaid or someone paid."}
+              </p>
+              <label className="flex flex-col gap-1 text-sm text-muted">
+                Your time zone, for the 7 AM email
+                <select
+                  value={book.timeZone || ""}
+                  onChange={(e) => touch({ ...book, timeZone: e.target.value })}
+                  className="h-11 rounded-md border border-border bg-bg px-3 text-base text-fg outline-none"
+                >
+                  {zoneOptions(book.timeZone).map((z) => (
+                    <option key={z} value={z}>
+                      {tzLabel(z)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {notes.length > 0 ? (
+                <div className="flex flex-col gap-1">
+                  <p className="text-sm font-medium text-fg">Notes sent to you</p>
+                  <ul className="flex flex-col gap-0.5 text-sm">
+                    {notes.map((n) => (
+                      <li key={n.at + n.kind} className={n.status === "failed" ? "text-out" : "text-muted"}>
+                        {whenText(n.at)} · {n.kind === "morning" ? "7 AM note" : "You asked"} ·{" "}
+                        {n.status === "accepted"
+                          ? `to ${n.to}, Resend accepted it`
+                          : n.status === "skipped"
+                            ? "not sent, nothing unpaid and nobody paid"
+                            : `did not send. ${n.error ?? ""}`}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              <button
+                type="button"
+                disabled={listBusy || !isEmail(book.ownerEmail)}
+                className="flex h-12 items-center justify-center gap-2 rounded-lg border border-border bg-bg text-sm font-medium text-fg disabled:opacity-50"
+                onClick={emailList}
+              >
+                <Mail className="size-4" />
+                {listBusy ? "Sending" : "Email me this list now"}
+              </button>
+              {listMsg ? (
+                <p className={`text-sm ${listMsg === "Sent to you." ? "text-in" : "text-out"}`} aria-live="polite">
+                  {listMsg}
+                </p>
+              ) : null}
+
+              <label className="flex flex-col gap-1 text-sm text-muted">
+                Your number
+                <input
+                  inputMode="tel"
+                  aria-label="Your number for the notice"
+                  value={book.notifyPhone}
+                  placeholder="(310) 555-0148"
+                  onChange={(e) => touch({ ...book, notifyPhone: e.target.value })}
+                  className="h-11 rounded-md border border-border bg-bg px-3 text-base text-fg outline-none placeholder:text-subtle"
+                />
+              </label>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <a
+                  href={smsHref(book.notifyPhone, noticeText(book))}
+                  className="flex h-12 items-center justify-center rounded-lg bg-accent text-sm font-semibold text-accent-fg"
+                >
+                  Text me who paid
+                </a>
+                <button
+                  type="button"
+                  className="flex h-12 items-center justify-center gap-2 rounded-lg border border-border bg-bg text-sm font-medium text-fg"
+                  onClick={copyNotice}
+                >
+                  {noticeCopied ? <Check className="size-4 text-in" /> : <Copy className="size-4" />}
+                  {noticeCopied ? "Copied" : "Copy the notice"}
+                </button>
+              </div>
+            </section>
+            <div className="flex flex-col gap-2 pt-2 sm:max-w-sm">
+              <button
+                type="button"
+                className="h-11 text-sm text-muted"
+                onClick={() => {
+                  void signOut("/login").catch(() => undefined);
+                }}
+              >
+                Sign out{signInEmail ? ` (${signInEmail})` : ""}
+              </button>
+              <button
+                type="button"
+                className="flex h-12 items-center justify-center gap-2 rounded-lg border border-border bg-surface text-sm font-medium text-fg"
+                onClick={copySummary}
+              >
+                {copied ? <Check className="size-4 text-in" /> : <Copy className="size-4" />}
+                {copied ? "Copied" : "Copy the one-page summary"}
+              </button>
+              <button
+                type="button"
+                className="h-11 text-sm text-muted"
+                onClick={() => {
+                  if (!confirmClear) {
+                    setConfirmClear(true);
+                    return;
+                  }
+                  replace({
+                    ...emptyBook(book.shop.trim() || "My company"),
+                    ownerEmail: book.ownerEmail,
+                    notifyPhone: book.notifyPhone,
+                  });
+                  setPanel(null);
+                  setConfirmClear(false);
+                }}
+              >
+                {confirmClear ? "Tap again to erase everything" : "Start fresh"}
+              </button>
+            </div>
+          </>
+        ) : null}
       </div>
+      <TabBar tab={tab} onGo={go} owedCount={owed.length} />
       {sheet ? (
         <InvoiceSheet
           book={book}
@@ -1247,6 +1383,7 @@ function OwedCard({
 }) {
   const due = dueStatus(inv);
   const claim = inv.claims.length ? inv.claims[inv.claims.length - 1] : null;
+  const [more, setMore] = useState(false);
   const last = inv.followUps.slice(-2);
   const tel = (inv.phone ?? "").replace(/[^\d+]/g, "");
   return (
@@ -1275,79 +1412,96 @@ function OwedCard({
           money arrived, then tap Mark paid.
         </p>
       ) : null}
-      {last.length > 0 ? (
-        <ul className="text-sm text-muted">
-          {last.map((f) => (
-            <li key={f.id}>
-              {f.date.slice(5)} · {followLabel(f.kind)}
-              {f.note ? ` · ${f.note}` : ""}
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="text-sm text-muted">No call or text logged.</p>
-      )}
-      <div className="flex gap-2">
+      <div className="grid grid-cols-[1fr_auto] gap-2">
         <button
           type="button"
-          className="h-11 flex-1 rounded-md bg-accent text-sm font-semibold text-accent-fg"
+          className="h-11 rounded-md bg-accent text-sm font-semibold text-accent-fg"
           onClick={onPaid}
         >
           Mark paid
         </button>
         <button
           type="button"
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-border text-muted"
-          aria-label={`Edit ${inv.customer}, ${inv.job}`}
-          onClick={onEdit}
+          aria-expanded={more}
+          className="flex h-11 items-center justify-center gap-1 rounded-md border border-border px-4 text-sm text-fg"
+          onClick={() => setMore((m) => !m)}
         >
-          <Pencil className="size-4" />
-        </button>
-        <button
-          type="button"
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-border text-muted"
-          aria-label={`Remove ${inv.customer}`}
-          onClick={onRemove}
-        >
-          <Trash2 className="size-4" />
+          {more ? "Less" : "More"}
+          <span aria-hidden className={`transition-transform ${more ? "rotate-180" : ""}`}>▾</span>
         </button>
       </div>
       <TextInvoice inv={inv} shop={shop} payLink={payLink} onTexted={onTexted} />
-      <SendButtons inv={inv} mailReady={mailReady} onSend={onSend} />
-      <div className="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          className={`h-11 rounded-md border border-border text-sm text-fg ${tel ? "" : "col-span-2"}`}
-          onClick={onInvoice}
-        >
-          See invoice
-        </button>
-        {tel ? (
-          <a
-            href={`tel:${tel}`}
-            className="flex h-11 items-center justify-center rounded-md border border-border text-sm text-fg"
-          >
-            Call
-          </a>
-        ) : null}
-      </div>
-      <div className="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          className="h-11 rounded-md border border-border text-sm text-fg"
-          onClick={() => onFollow("called")}
-        >
-          Called
-        </button>
-        <button
-          type="button"
-          className="h-11 rounded-md border border-border text-sm text-fg"
-          onClick={() => onFollow("texted")}
-        >
-          Texted
-        </button>
-      </div>
-      {children}
+      {more ? (
+        <div className="flex flex-col gap-2 border-t border-border pt-3">
+          {last.length > 0 ? (
+            <ul className="text-sm text-muted">
+              {last.map((f) => (
+                <li key={f.id}>
+                  {f.date.slice(5)} · {followLabel(f.kind)}
+                  {f.note ? ` · ${f.note}` : ""}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-muted">No call or text logged.</p>
+          )}
+          <SendButtons inv={inv} mailReady={mailReady} onSend={onSend} />
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              className={`h-11 rounded-md border border-border text-sm text-fg ${tel ? "" : "col-span-2"}`}
+              onClick={onInvoice}
+            >
+              See invoice
+            </button>
+            {tel ? (
+              <a
+                href={`tel:${tel}`}
+                className="flex h-11 items-center justify-center rounded-md border border-border text-sm text-fg"
+              >
+                Call
+              </a>
+            ) : null}
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              className="h-11 rounded-md border border-border text-sm text-fg"
+              onClick={() => onFollow("called")}
+            >
+              I called
+            </button>
+            <button
+              type="button"
+              className="h-11 rounded-md border border-border text-sm text-fg"
+              onClick={() => onFollow("texted")}
+            >
+              I texted
+            </button>
+          </div>
+          {children}
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              className="flex h-11 items-center justify-center gap-2 rounded-md border border-border text-sm text-muted"
+              aria-label={`Edit ${inv.customer}, ${inv.job}`}
+              onClick={onEdit}
+            >
+              <Pencil className="size-4" />
+              Edit
+            </button>
+            <button
+              type="button"
+              className="flex h-11 items-center justify-center gap-2 rounded-md border border-border text-sm text-muted"
+              aria-label={`Remove ${inv.customer}`}
+              onClick={onRemove}
+            >
+              <Trash2 className="size-4" />
+              Remove
+            </button>
+          </div>
+        </div>
+      ) : null}
     </li>
   );
 }
@@ -1516,6 +1670,57 @@ function VoiceLog({
           {saved}
         </p>
       ) : null}
+    </section>
+  );
+}
+
+/** Every review customers left, with a switch to hide each one from the public page. */
+function ReviewsList({ asks, book }: { asks: Asks; book: Book }) {
+  const list = asks.reviews;
+  const avg = list.length ? list.reduce((n, r) => n + r.stars, 0) / list.length : 0;
+  return (
+    <section className="flex flex-col gap-3 rounded-lg border border-border bg-surface px-3 py-3">
+      <div className="flex items-baseline justify-between gap-3">
+        <h2 className="font-display text-xl font-semibold tracking-tight">Reviews</h2>
+        {list.length ? (
+          <p className="text-sm text-muted">
+            {avg.toFixed(1)} ★ from {list.length}
+          </p>
+        ) : null}
+      </div>
+      {list.length === 0 ? (
+        <p className="text-sm leading-relaxed text-muted">
+          No reviews yet. When you mark a job paid, tap "Text for a review" on it under Owed, in the Paid list.
+        </p>
+      ) : (
+        <ul className="flex flex-col">
+          {list.map((r) => {
+            const job = book.invoices.find((i) => i.id === r.invoiceId)?.job ?? "";
+            return (
+              <li key={r.id} className="flex flex-col gap-1 border-b border-border py-3 last:border-b-0">
+                <p className="text-sm text-accent" aria-label={`${r.stars} of 5 stars`}>
+                  {"★".repeat(r.stars)}
+                  <span className="text-subtle">{"★".repeat(5 - r.stars)}</span>
+                </p>
+                {r.body ? <p className="text-sm leading-relaxed text-fg">“{r.body}”</p> : null}
+                <p className="text-xs text-muted">
+                  {r.name}
+                  {job ? ` · ${job}` : ""}
+                </p>
+                <label className="flex items-center gap-2 text-sm text-muted">
+                  <input
+                    type="checkbox"
+                    className="size-5 accent-[var(--color-accent)]"
+                    checked={r.public}
+                    onChange={(e) => void asks.show(r.id, e.target.checked).catch(() => undefined)}
+                  />
+                  Show on my page
+                </label>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </section>
   );
 }
