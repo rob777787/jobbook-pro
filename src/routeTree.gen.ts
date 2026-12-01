@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as BookRouteImport } from './routes/book'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as ApiStripeRouteImport } from './routes/api/stripe'
+import { Route as PayTokenRouteImport } from './routes/pay/$token'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 import { Route as ApiCronMorningRouteImport } from './routes/api/cron/morning'
 
@@ -36,6 +37,11 @@ const ApiStripeRoute = ApiStripeRouteImport.update({
   path: '/api/stripe',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PayTokenRoute = PayTokenRouteImport.update({
+  id: '/pay/$token',
+  path: '/pay/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
   id: '/api/auth/$',
   path: '/api/auth/$',
@@ -52,6 +58,7 @@ export interface FileRoutesByFullPath {
   '/book': typeof BookRoute
   '/login': typeof LoginRoute
   '/api/stripe': typeof ApiStripeRoute
+  '/pay/$token': typeof PayTokenRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/cron/morning': typeof ApiCronMorningRoute
 }
@@ -60,6 +67,7 @@ export interface FileRoutesByTo {
   '/book': typeof BookRoute
   '/login': typeof LoginRoute
   '/api/stripe': typeof ApiStripeRoute
+  '/pay/$token': typeof PayTokenRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/cron/morning': typeof ApiCronMorningRoute
 }
@@ -69,6 +77,7 @@ export interface FileRoutesById {
   '/book': typeof BookRoute
   '/login': typeof LoginRoute
   '/api/stripe': typeof ApiStripeRoute
+  '/pay/$token': typeof PayTokenRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/cron/morning': typeof ApiCronMorningRoute
 }
@@ -79,6 +88,7 @@ export interface FileRouteTypes {
     | '/book'
     | '/login'
     | '/api/stripe'
+    | '/pay/$token'
     | '/api/auth/$'
     | '/api/cron/morning'
   fileRoutesByTo: FileRoutesByTo
@@ -87,6 +97,7 @@ export interface FileRouteTypes {
     | '/book'
     | '/login'
     | '/api/stripe'
+    | '/pay/$token'
     | '/api/auth/$'
     | '/api/cron/morning'
   id:
@@ -95,6 +106,7 @@ export interface FileRouteTypes {
     | '/book'
     | '/login'
     | '/api/stripe'
+    | '/pay/$token'
     | '/api/auth/$'
     | '/api/cron/morning'
   fileRoutesById: FileRoutesById
@@ -104,6 +116,7 @@ export interface RootRouteChildren {
   BookRoute: typeof BookRoute
   LoginRoute: typeof LoginRoute
   ApiStripeRoute: typeof ApiStripeRoute
+  PayTokenRoute: typeof PayTokenRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiCronMorningRoute: typeof ApiCronMorningRoute
 }
@@ -138,6 +151,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiStripeRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/pay/$token': {
+      id: '/pay/$token'
+      path: '/pay/$token'
+      fullPath: '/pay/$token'
+      preLoaderRoute: typeof PayTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/auth/$': {
       id: '/api/auth/$'
       path: '/api/auth/$'
@@ -160,6 +180,7 @@ const rootRouteChildren: RootRouteChildren = {
   BookRoute: BookRoute,
   LoginRoute: LoginRoute,
   ApiStripeRoute: ApiStripeRoute,
+  PayTokenRoute: PayTokenRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiCronMorningRoute: ApiCronMorningRoute,
 }

@@ -47,9 +47,17 @@ export type Invoice = {
   disputed?: boolean;
   phone?: string;
   email?: string;
+  /** Unguessable id for the customer's pay page (/pay/<token>). */
+  token?: string;
   followUps: FollowUp[];
   sends: Send[];
+  /** Customer pressed "I paid" on the pay page. Written only by the server. The owner still confirms. */
+  claims: PayClaim[];
 };
+
+export type PayMethod = "card" | "venmo" | "zelle";
+
+export type PayClaim = { id: string; at: string; method: PayMethod };
 
 export type Book = {
   shop: string;
@@ -61,6 +69,12 @@ export type Book = {
   fromEmail: string;
   /** IANA time zone for the 7 AM note, e.g. America/Los_Angeles. */
   timeZone: string;
+  /** The owner's own card payment link (e.g. their Stripe Payment Link). Jobbook never holds money. */
+  payCardUrl: string;
+  /** Venmo username, without the @. */
+  payVenmo: string;
+  /** Email or phone the owner receives Zelle at. */
+  payZelle: string;
   line: string;
   services: [string, string, string];
   sample: boolean;
@@ -160,6 +174,9 @@ function seed(): Book {
     ownerEmail: "",
     fromEmail: "",
     timeZone: "",
+    payCardUrl: "",
+    payVenmo: "",
+    payZelle: "",
     line: "Driveways, slabs, and small pads. We show up, pour, and leave it finished.",
     services: ["Driveways and aprons", "Patios and backyard slabs", "Small commercial pads"],
     sample: true,
@@ -237,6 +254,7 @@ function seed(): Book {
           },
         ],
         sends: [],
+        claims: [],
       },
       {
         id: "i2",
@@ -248,6 +266,7 @@ function seed(): Book {
         phone: "(310) 555-0172",
         followUps: [],
         sends: [],
+        claims: [],
       },
     ],
   };
@@ -262,6 +281,9 @@ export function emptyBook(shop = "My company"): Book {
     ownerEmail: "",
     fromEmail: "",
     timeZone: "",
+    payCardUrl: "",
+    payVenmo: "",
+    payZelle: "",
     line: "",
     services: ["", "", ""],
     sample: false,
@@ -326,7 +348,16 @@ function normalizeInvoice(raw: unknown): Invoice | null {
     disputed: !!i.disputed,
     phone: typeof i.phone === "string" ? i.phone : "",
     email: typeof i.email === "string" ? i.email : "",
+    token: typeof i.token === "string" && /^[A-Za-z0-9-]{20,80}$/.test(i.token) ? i.token : undefined,
     followUps,
+    claims: Array.isArray(i.claims)
+      ? i.claims.flatMap((c) => {
+          const x = c as Partial<PayClaim>;
+          if (x.method !== "card" && x.method !== "venmo" && x.method !== "zelle") return [];
+          if (typeof x.at !== "string") return [];
+          return [{ id: typeof x.id === "string" ? x.id : uid(), at: x.at, method: x.method }];
+        })
+      : [],
     sends: Array.isArray(i.sends)
       ? i.sends.flatMap((x) => {
           const next = normalizeSend(x);
@@ -349,6 +380,9 @@ export function normalize(data: Partial<Book> | null | undefined): Book | null {
     ownerEmail: typeof data.ownerEmail === "string" ? data.ownerEmail : "",
     fromEmail: typeof data.fromEmail === "string" ? data.fromEmail : "",
     timeZone: typeof data.timeZone === "string" ? data.timeZone : "",
+    payCardUrl: typeof data.payCardUrl === "string" ? data.payCardUrl : "",
+    payVenmo: typeof data.payVenmo === "string" ? data.payVenmo : "",
+    payZelle: typeof data.payZelle === "string" ? data.payZelle : "",
     line: typeof data.line === "string" ? data.line : "",
     services,
     sample: !!data.sample,
@@ -588,4 +622,27 @@ export function summaryText(book: Book, ym: string) {
         lines.push(`${e.date.slice(5)}  ${sign}${money(e.amount)}  ${e.who} — ${e.what}`);
       });
   return lines.join("\n");
+}
+
+export function payMethodLabel(m: PayMethod) {
+  return m === "card" ? "card" : m === "venmo" ? "Venmo" : "Zelle";
+}
+
+export function venmoHref(handle: string, amount: number, note: string) {
+  const h = handle.replace(/^@/, "").trim();
+  const q = new URLSearchParams({ txn: "pay", amount: amount.toFixed(2), note });
+  return `https://venmo.com/u/${encodeURIComponent(h)}?${q.toString()}`;
+}
+
+export function safeHttpUrl(url: string) {
+  try {
+    const u = new URL(url.trim());
+    return u.protocol === "https:" ? u.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function payMethodsReady(book: Pick<Book, "payCardUrl" | "payVenmo" | "payZelle">) {
+  return Boolean(safeHttpUrl(book.payCardUrl) || book.payVenmo.trim() || book.payZelle.trim());
 }

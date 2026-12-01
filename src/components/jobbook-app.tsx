@@ -5,7 +5,9 @@ import {
   ArrowUpRight,
   Check,
   Copy,
+  Link2,
   Mail,
+  MessageSquare,
   Pencil,
   Phone,
   Plus,
@@ -33,6 +35,9 @@ import {
   lastSend,
   money,
   owedByCustomer,
+  payMethodLabel,
+  payMethodsReady,
+  safeHttpUrl,
   monthEntries,
   monthLabel,
   noticeText,
@@ -103,6 +108,7 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
     replace,
     sendToCustomer,
     sendOwnerList,
+    payLink,
   } = useBook(userId);
   const [month, setMonth] = useState(currentMonth);
   const [panel, setPanel] = useState<Panel>(null);
@@ -162,7 +168,7 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
   }) {
     touch({
       ...book,
-      invoices: [{ id: uid(), ...input, paid: false, followUps: [], sends: [] }, ...book.invoices],
+      invoices: [{ id: uid(), ...input, paid: false, followUps: [], sends: [], claims: [] }, ...book.invoices],
     });
     setPanel(null);
   }
@@ -252,13 +258,13 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
     });
   }
 
-  function logFollowUp(id: string, kind: FollowKind) {
+  function logFollowUp(id: string, kind: FollowKind, note = "") {
     const date = todayISO();
     touch({
       ...book,
       invoices: book.invoices.map((i) =>
         i.id === id
-          ? { ...i, followUps: [...i.followUps, { id: uid(), date, kind, note: "" }] }
+          ? { ...i, followUps: [...i.followUps, { id: uid(), date, kind, note }] }
           : i,
       ),
     });
@@ -381,6 +387,35 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
           <p className={`text-sm leading-relaxed ${from?.mode === "own" ? "text-muted" : "text-out"}`}>
             {from ? from.note : "Checking how email is set up."}
           </p>
+          <h3 className="mt-2 font-display text-lg font-semibold tracking-tight">How customers pay you</h3>
+          <p className="text-sm leading-relaxed text-muted">
+            Each invoice gets its own page with these buttons. The money goes straight to you. Jobbook never holds it.
+          </p>
+          <Field
+            label="Your card payment link (Square, Stripe, PayPal)"
+            value={book.payCardUrl}
+            onChange={(v) => touch({ ...book, payCardUrl: v })}
+            placeholder="https://square.link/u/..."
+            type="url"
+          />
+          {book.payCardUrl.trim() && !safeHttpUrl(book.payCardUrl) ? (
+            <p className="text-sm text-out">That link needs to start with https://</p>
+          ) : null}
+          <Field
+            label="Venmo username"
+            value={book.payVenmo}
+            onChange={(v) => touch({ ...book, payVenmo: v })}
+            placeholder="@northgate-concrete"
+          />
+          <Field
+            label="Zelle email or phone"
+            value={book.payZelle}
+            onChange={(v) => touch({ ...book, payZelle: v })}
+            placeholder="billing@yourcompany.com"
+          />
+          {!payMethodsReady(book) ? (
+            <p className="text-sm text-out">Add at least one way to pay, or the invoice page will only show the amount and your phone.</p>
+          ) : null}
         </section>
 
         <section className="flex flex-col gap-3 rounded-lg border border-border bg-surface px-3 py-3">
@@ -598,6 +633,9 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
                           onInvoice={() => setSheetId(inv.id)}
                           onEdit={() => setEditId(inv.id)}
                           onSend={sendToCustomer}
+                          shop={book.shop}
+                          payLink={payLink}
+                          onTexted={() => logFollowUp(inv.id, "texted", "Opened a text with the pay link")}
                         />
                       ),
                     )}
@@ -1086,6 +1124,9 @@ function OwedCard({
   onInvoice,
   onEdit,
   onSend,
+  shop,
+  payLink,
+  onTexted,
 }: {
   inv: Invoice;
   mailReady: boolean | null;
@@ -1095,8 +1136,12 @@ function OwedCard({
   onInvoice: () => void;
   onEdit: () => void;
   onSend: SendFn;
+  shop: string;
+  payLink: (invoiceId: string) => Promise<string | null>;
+  onTexted: () => void;
 }) {
   const due = dueStatus(inv);
+  const claim = inv.claims.length ? inv.claims[inv.claims.length - 1] : null;
   const last = inv.followUps.slice(-2);
   const tel = (inv.phone ?? "").replace(/[^\d+]/g, "");
   return (
@@ -1119,6 +1164,12 @@ function OwedCard({
         </div>
         <p className="font-display text-lg font-semibold text-accent">{money(inv.amount)}</p>
       </div>
+      {claim ? (
+        <p className="rounded-md border border-in/40 bg-in/10 px-3 py-2 text-sm leading-relaxed text-fg">
+          {inv.customer} says they paid by {payMethodLabel(claim.method)} on {claim.at.slice(5, 10)}. Check that the
+          money arrived, then tap Mark paid.
+        </p>
+      ) : null}
       {last.length > 0 ? (
         <ul className="text-sm text-muted">
           {last.map((f) => (
@@ -1156,6 +1207,7 @@ function OwedCard({
           <Trash2 className="size-4" />
         </button>
       </div>
+      <TextInvoice inv={inv} shop={shop} payLink={payLink} onTexted={onTexted} />
       <SendButtons inv={inv} mailReady={mailReady} onSend={onSend} />
       <div className="grid grid-cols-2 gap-2">
         <button
@@ -1191,6 +1243,84 @@ function OwedCard({
         </button>
       </div>
     </li>
+  );
+}
+
+/** Text the customer a link to this job's pay page, from the owner's own phone. */
+function TextInvoice({
+  inv,
+  shop,
+  payLink,
+  onTexted,
+}: {
+  inv: Invoice;
+  shop: string;
+  payLink: (invoiceId: string) => Promise<string | null>;
+  onTexted: () => void;
+}) {
+  const [busy, setBusy] = useState<null | "text" | "copy">(null);
+  const [msg, setMsg] = useState("");
+
+  async function get(kind: "text" | "copy") {
+    setBusy(kind);
+    setMsg("");
+    try {
+      const url = await payLink(inv.id);
+      if (!url) {
+        setMsg("Couldn't make the pay link. Try again.");
+        return null;
+      }
+      return url;
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Couldn't make the pay link. Try again.");
+      return null;
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="grid grid-cols-[1fr_auto] gap-2">
+        <button
+          type="button"
+          disabled={busy !== null}
+          className="flex h-11 items-center justify-center gap-2 rounded-md border border-accent text-sm font-semibold text-fg disabled:opacity-60"
+          onClick={async () => {
+            const url = await get("text");
+            if (!url) return;
+            const first = inv.customer.split(" ")[0] || inv.customer;
+            const body = `Hi ${first}, here's your invoice from ${shop || "us"} for ${money(inv.amount)} (${inv.job}). See it and pay here: ${url}`;
+            onTexted();
+            window.location.href = smsHref(inv.phone ?? "", body);
+            setMsg("Your texting app opened with the pay link. It's sent once you press send there.");
+          }}
+        >
+          <MessageSquare className="size-4" />
+          {busy === "text" ? "Making the link" : "Text invoice"}
+        </button>
+        <button
+          type="button"
+          disabled={busy !== null}
+          aria-label="Copy pay link"
+          className="flex h-11 items-center justify-center gap-2 rounded-md border border-border px-3 text-sm text-fg disabled:opacity-60"
+          onClick={async () => {
+            const url = await get("copy");
+            if (!url) return;
+            try {
+              await navigator.clipboard.writeText(url);
+              setMsg("Pay link copied.");
+            } catch {
+              setMsg(url);
+            }
+          }}
+        >
+          <Link2 className="size-4" />
+          Copy link
+        </button>
+      </div>
+      {msg ? <p className="break-all text-sm text-muted">{msg}</p> : null}
+    </div>
   );
 }
 

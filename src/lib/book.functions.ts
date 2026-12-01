@@ -70,3 +70,30 @@ export const emailMeTheList = createServerFn({ method: "POST" })
     const r = await sendOwnerList(context.userId, "asked");
     return { sent: r.sent, reason: r.reason, notes: await ownerNotes(context.userId) };
   });
+
+/** Make (or reuse) the pay-page link for one of the owner's jobs. */
+export const payLinkFor = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ invoiceId: z.string().min(1).max(200) }))
+  .handler(async ({ context, data }) => {
+    const { ensurePayToken, payPageUrl, accessFor } = await import("./book.server");
+    if ((await accessFor(context.userId)).state === "locked") throw new Error("Your book is closed until the plan starts.");
+    const token = await ensurePayToken(context.userId, data.invoiceId);
+    return { url: token ? payPageUrl(token) : null, token };
+  });
+
+/** Public: the customer's pay page. Only this one job, never the rest of the book. */
+export const getPayPage = createServerFn({ method: "GET" })
+  .validator(z.object({ token: z.string().min(1).max(100) }))
+  .handler(async ({ data }) => {
+    const { publicInvoice } = await import("./book.server");
+    return publicInvoice(data.token);
+  });
+
+/** Public: the customer says they paid. Records it and tells the owner; never marks paid by itself. */
+export const sayIPaid = createServerFn({ method: "POST" })
+  .validator(z.object({ token: z.string().min(1).max(100), method: z.enum(["card", "venmo", "zelle"]) }))
+  .handler(async ({ data }) => {
+    const { claimPaid } = await import("./book.server");
+    return claimPaid(data.token, data.method);
+  });

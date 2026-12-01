@@ -40,7 +40,7 @@ function wrap(body: string) {
 }
 
 /** The invoice the customer receives when the owner presses Email invoice. */
-export function invoiceMail(book: Book, inv: Invoice, now = new Date()): MailContent {
+export function invoiceMail(book: Book, inv: Invoice, payLink: string | null = null, now = new Date()): MailContent {
   const due = dueStatus(inv, now);
   const no = invoiceNo(inv);
   const shop = book.shop || "Your company";
@@ -61,7 +61,8 @@ export function invoiceMail(book: Book, inv: Invoice, now = new Date()): MailCon
     `Due: ${prettyDate(due.due)}`,
     status,
     "",
-    `Please pay ${shop} directly.${book.phone ? ` Questions: ${book.phone}.` : ""}`,
+    payLink ? `See it and pay: ${payLink}` : `Please pay ${shop} directly.`,
+    book.phone ? `Questions: ${book.phone}.` : "",
   ].join("\n");
   const html = wrap(`
     <p style="font-size:12px;letter-spacing:2px;text-transform:uppercase;color:#7a6f60;margin:0">Invoice ${esc(no)}</p>
@@ -78,13 +79,14 @@ export function invoiceMail(book: Book, inv: Invoice, now = new Date()): MailCon
       <tr><td style="padding:2px 0;color:#5c544a">Due</td><td style="text-align:right;color:#5c544a">${esc(prettyDate(due.due))}</td></tr>
     </table>
     <p style="margin-top:12px">${esc(status)}</p>
-    <p style="color:#5c544a">Please pay ${esc(shop)} directly.${book.phone ? ` Questions: ${esc(book.phone)}.` : ""}</p>
+    ${payLink ? `<p><a href="${esc(payLink)}" style="display:inline-block;background:#1b1814;color:#f6f1e7;padding:12px 18px;border-radius:8px;text-decoration:none;font-family:Arial,sans-serif">See the invoice and pay</a></p>` : ""}
+    <p style="color:#5c544a">Pay ${esc(shop)} directly.${book.phone ? ` Questions: ${esc(book.phone)}.` : ""}</p>
   `);
   return { subject: `Invoice ${no} from ${shop}: ${money(inv.amount)}`, text, html };
 }
 
 /** A short reminder: what is owed, when it was due, and whether it is past due. */
-export function reminderMail(book: Book, inv: Invoice, now = new Date()): MailContent {
+export function reminderMail(book: Book, inv: Invoice, payLink: string | null = null, now = new Date()): MailContent {
   const due = dueStatus(inv, now);
   const shop = book.shop || "Your company";
   const no = invoiceNo(inv);
@@ -97,12 +99,14 @@ export function reminderMail(book: Book, inv: Invoice, now = new Date()): MailCo
     `A reminder from ${shop}. ${line}`,
     `Invoice ${no}.`,
     "",
-    `Please pay ${shop} directly.${book.phone ? ` Questions: ${book.phone}.` : ""}`,
+    payLink ? `See it and pay: ${payLink}` : `Please pay ${shop} directly.`,
+    book.phone ? `Questions: ${book.phone}.` : "",
   ].join("\n");
   const html = wrap(`
     <p>Hi ${esc(inv.customer)},</p>
     <p>A reminder from ${esc(shop)}. ${esc(line)}</p>
     <p style="color:#5c544a">Invoice ${esc(no)}.</p>
+    ${payLink ? `<p><a href="${esc(payLink)}" style="display:inline-block;background:#1b1814;color:#f6f1e7;padding:12px 18px;border-radius:8px;text-decoration:none;font-family:Arial,sans-serif">See the invoice and pay</a></p>` : ""}
     <p style="color:#5c544a">Please pay ${esc(shop)} directly.${book.phone ? ` Questions: ${esc(book.phone)}.` : ""}</p>
   `);
   return {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type Book, loadBook, normalize, readSaved, writeSaved } from "@/lib/jobbook";
-import { emailCustomer, emailMeTheList, openMyBook, saveMyBook } from "@/lib/book.functions";
+import { emailCustomer, emailMeTheList, openMyBook, payLinkFor, saveMyBook } from "@/lib/book.functions";
 import type { Access, FromStatus, OwnerNote } from "@/lib/book.server";
 
 /** Which account the copy saved on this phone belongs to (set once it is on an account). */
@@ -190,6 +190,13 @@ export function useBook(userId: string | null = null) {
     return { ok: r.ok, error: r.error };
   }
 
+  /** Save anything waiting, then get this job's pay-page link (made once, then reused). */
+  async function payLink(invoiceId: string) {
+    await flush();
+    const r = await payLinkFor({ data: { invoiceId } });
+    return r.url;
+  }
+
   async function sendOwnerList() {
     await flush();
     const r = await emailMeTheList();
@@ -211,6 +218,7 @@ export function useBook(userId: string | null = null) {
     replace,
     sendToCustomer,
     sendOwnerList,
+    payLink,
     bookRef,
   };
 }

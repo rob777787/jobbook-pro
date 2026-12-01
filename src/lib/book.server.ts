@@ -3,7 +3,23 @@
  * from client code; server functions load this with a dynamic import.
  */
 import { getSql } from "./db";
-import { type Book, type Send, type SendKind, isEmail, normalize, sampleBook, uid } from "./jobbook";
+import { randomBytes } from "node:crypto";
+import {
+  type Book,
+  type Invoice,
+  type PayMethod,
+  type Send,
+  type SendKind,
+  dueStatus,
+  invoiceNo,
+  isEmail,
+  money,
+  normalize,
+  payMethodLabel,
+  safeHttpUrl,
+  sampleBook,
+  uid,
+} from "./jobbook";
 import { type MailContent, invoiceMail, ownerList, ownerMail, reminderMail } from "./mail-content";
 
 const env = (key: string) => {
@@ -233,9 +249,18 @@ export async function saveBook(userId: string, incoming: unknown) {
   const next = normalize(incoming as Partial<Book>);
   if (!next) throw new Error("That book could not be read.");
   const current = await readBook(userId);
-  const logs = new Map<string, Send[]>();
-  for (const inv of current?.book.invoices ?? []) logs.set(inv.id, inv.sends);
-  next.invoices = next.invoices.map((inv) => ({ ...inv, sends: logs.get(inv.id) ?? [] }));
+  const kept = new Map<string, Invoice>();
+  for (const inv of current?.book.invoices ?? []) kept.set(inv.id, inv);
+  next.invoices = next.invoices.map((inv) => {
+    const old = kept.get(inv.id);
+    return {
+      ...inv,
+      sends: old?.sends ?? [],
+      claims: old?.claims ?? [],
+      // A pay link never changes once made, so a link already sent keeps working.
+      token: old?.token ?? inv.token,
+    };
+  });
   const updatedAt = await writeBook(userId, next);
   return { book: next, updatedAt };
 }
@@ -247,7 +272,7 @@ export async function startBook(userId: string, fromPhone: unknown) {
   const phoneBook = normalize(fromPhone as Partial<Book>);
   const book = phoneBook ?? sampleBook();
   // A phone book never carries real send logs yet; start them empty.
-  book.invoices = book.invoices.map((inv) => ({ ...inv, sends: [] }));
+  book.invoices = book.invoices.map((inv) => ({ ...inv, sends: [], claims: [] }));
   const updatedAt = await writeBook(userId, book);
   return { book, updatedAt, imported: Boolean(phoneBook) };
 }
@@ -270,7 +295,9 @@ export async function emailCustomer(userId: string, invoiceId: string, kind: Sen
     return { ok: false as const, error: "That just went out. Wait a minute before sending it again.", book, updatedAt: current.updatedAt };
   }
 
-  const mail = kind === "invoice" ? invoiceMail(book, inv) : reminderMail(book, inv);
+  const withToken = await ensurePayToken(userId, invoiceId);
+  const link = withToken ? payPageUrl(withToken) : null;
+  const mail = kind === "invoice" ? invoiceMail(book, inv, link) : reminderMail(book, inv, link);
   const result = await sendMail(to, mail, book, book.ownerEmail);
   const send: Send = {
     id: uid(),
@@ -432,4 +459,119 @@ export async function runMorningLists(now = new Date()) {
     }
   }
   return result;
+}
+
+// ── Pay page ────────────────────────────────────────────────────────────────
+
+export function appUrl() {
+  return (env("BETTER_AUTH_URL") ?? "https://jobbook-pro-rob777787s-projects.vercel.app").replace(/\/+$/, "");
+}
+
+export function payPageUrl(token: string) {
+  return `${appUrl()}/pay/${token}`;
+}
+
+/** Give a job its pay-page token if it has none yet. Returns the token. */
+export async function ensurePayToken(userId: string, invoiceId: string): Promise<string | null> {
+  const current = await readBook(userId);
+  const inv = current?.book.invoices.find((i) => i.id === invoiceId);
+  if (!current || !inv) return null;
+  if (inv.token) return inv.token;
+  const token = randomBytes(18).toString("base64url").replace(/_/g, "-");
+  current.book.invoices = current.book.invoices.map((i) => (i.id === invoiceId ? { ...i, token } : i));
+  await writeBook(userId, current.book);
+  return token;
+}
+
+async function findByToken(token: string): Promise<{ userId: string; book: Book; inv: Invoice } | null> {
+  if (!/^[A-Za-z0-9-]{20,80}$/.test(token)) return null;
+  const sql = await getSql();
+  const rows = await sql<{ user_id: string; data: unknown }>`
+    select user_id, data from jobbook_books
+    where data->'invoices' @> ${JSON.stringify([{ token }])}::jsonb limit 1`;
+  const row = rows[0];
+  if (!row) return null;
+  const book = normalize((typeof row.data === "string" ? JSON.parse(row.data) : row.data) as Partial<Book>);
+  const inv = book?.invoices.find((i) => i.token === token);
+  return book && inv ? { userId: row.user_id, book, inv } : null;
+}
+
+export type PublicInvoice = {
+  shop: string;
+  city: string;
+  phone: string;
+  customer: string;
+  job: string;
+  amount: number;
+  amountText: string;
+  billed: string;
+  due: string;
+  overdueDays: number;
+  number: string;
+  paid: boolean;
+  claimed: PayMethod | null;
+  pay: { card: string | null; venmo: string | null; zelle: string | null };
+};
+
+/** What the customer sees on the pay page: this one job, nothing else from the book. */
+export async function publicInvoice(token: string): Promise<PublicInvoice | null> {
+  const found = await findByToken(token);
+  if (!found) return null;
+  const { book, inv } = found;
+  const due = dueStatus(inv);
+  return {
+    shop: book.shop,
+    city: book.city,
+    phone: book.phone,
+    customer: inv.customer,
+    job: inv.job,
+    amount: inv.amount,
+    amountText: money(inv.amount),
+    billed: inv.date,
+    due: due.due,
+    overdueDays: due.overdue ? due.past : 0,
+    number: invoiceNo(inv),
+    paid: inv.paid,
+    claimed: inv.claims.at(-1)?.method ?? null,
+    pay: {
+      card: safeHttpUrl(book.payCardUrl),
+      venmo: book.payVenmo.trim().replace(/^@/, "") || null,
+      zelle: book.payZelle.trim() || null,
+    },
+  };
+}
+
+/**
+ * The customer says they paid. This does NOT mark the job paid: it records the
+ * claim, shows it on the owner's row, and emails the owner to check and confirm.
+ */
+export async function claimPaid(token: string, method: PayMethod) {
+  const found = await findByToken(token);
+  if (!found) return { ok: false, message: "This invoice link is not valid anymore." };
+  const { userId, inv } = found;
+  if (inv.paid) return { ok: true, message: "This invoice is already marked paid. Thank you." };
+  if (inv.claims.length >= 5) return { ok: true, message: "Thanks. The owner already knows you paid." };
+  const claim = { id: uid(), at: new Date().toISOString(), method };
+  const fresh = (await readBook(userId))?.book;
+  if (!fresh) return { ok: false, message: "Something went wrong. Please tell the owner directly." };
+  fresh.invoices = fresh.invoices.map((i) => (i.id === inv.id ? { ...i, claims: [...i.claims, claim] } : i));
+  await writeBook(userId, fresh);
+  const owner = fresh.ownerEmail.trim();
+  if (isEmail(owner) && mailReady()) {
+    const label = payMethodLabel(method);
+    const text = `${inv.customer} says they paid ${money(inv.amount)} for ${inv.job} by ${label}.\n\nCheck your ${label} and, if it arrived, open your book and tap Mark paid.\n${appUrl()}/book\n\nJobbook did not collect this money and has not marked the job paid.`;
+    await sendMail(
+      owner,
+      {
+        subject: `${inv.customer} says they paid ${money(inv.amount)} by ${label}`,
+        text,
+        html: `<div style="font-family:Georgia,serif;max-width:560px;margin:0 auto;padding:24px;line-height:1.5">${text
+          .split("\n")
+          .map((l) => l.replace(/&/g, "&amp;").replace(/</g, "&lt;"))
+          .join("<br>")}</div>`,
+      },
+      fresh,
+    );
+  }
+  return { ok: true, message: `Thanks. ${fresh.shop || "The owner"} will check for your ${payMethodLabel(method)} payment and mark it paid.` };
 }
