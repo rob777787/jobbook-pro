@@ -10,6 +10,7 @@ import {
   Link2,
   Mail,
   MessageSquare,
+  Mic,
   Pencil,
   Phone,
   Plus,
@@ -36,6 +37,7 @@ import {
   isEmail,
   money,
   owedByCustomer,
+  parseSpoken,
   payMethodLabel,
   payMethodsReady,
   safeHttpUrl,
@@ -371,6 +373,11 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
         </header>
 
         <PlanCard access={access} stripeReady={stripeReady} />
+
+        <VoiceLog
+          onOwed={(x) => addInvoice({ ...x, date: todayISO(), phone: "", email: "" })}
+          onEntry={(x) => addEntry({ ...x, date: todayISO() })}
+        />
 
         {book.sample ? (
           <p className="rounded-lg border border-border bg-surface px-3 py-2 text-sm leading-relaxed text-muted">
@@ -1342,6 +1349,174 @@ function OwedCard({
       </div>
       {children}
     </li>
+  );
+}
+
+type SpeechCtor = new () => {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
+  onerror: ((e: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+};
+
+function speechCtor(): SpeechCtor | null {
+  if (typeof window === "undefined") return null;
+  const w = window as unknown as { SpeechRecognition?: SpeechCtor; webkitSpeechRecognition?: SpeechCtor };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
+
+/** Say a job out loud ("Alvarez owes 1200 for the backyard slab"), check the draft, then save. */
+function VoiceLog({
+  onOwed,
+  onEntry,
+}: {
+  onOwed: (x: { customer: string; job: string; amount: number }) => void;
+  onEntry: (x: { direction: Direction; amount: number; who: string; what: string; category: Category }) => void;
+}) {
+  const [said, setSaid] = useState("");
+  const [listening, setListening] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState("");
+  const rec = useRef<InstanceType<SpeechCtor> | null>(null);
+  const [canListen, setCanListen] = useState(false);
+  useEffect(() => setCanListen(Boolean(speechCtor())), []);
+
+  const draft = said.trim() ? parseSpoken(said) : null;
+  const missing = !draft
+    ? ""
+    : draft.amount == null
+      ? "Say or type the amount."
+      : draft.kind === "owed" && (!draft.customer || !draft.job)
+        ? "Say who owes it and what the job was."
+        : "";
+
+  function listen() {
+    const Ctor = speechCtor();
+    if (!Ctor) return;
+    if (listening) {
+      rec.current?.stop();
+      return;
+    }
+    setError("");
+    setSaved("");
+    const r = new Ctor();
+    r.lang = "en-US";
+    r.interimResults = true;
+    r.continuous = false;
+    r.onresult = (e) => {
+      let text = "";
+      for (let i = 0; i < e.results.length; i++) text += e.results[i][0].transcript;
+      setSaid(text);
+    };
+    r.onerror = (e) => {
+      setError(
+        e.error === "not-allowed" || e.error === "service-not-allowed"
+          ? "The microphone is blocked for this site. Allow it in your browser settings, or type it below."
+          : e.error === "no-speech"
+            ? "Didn't hear anything. Tap the mic and talk."
+            : "The microphone stopped. Type it below instead.",
+      );
+    };
+    r.onend = () => setListening(false);
+    rec.current = r;
+    setListening(true);
+    r.start();
+  }
+
+  function save() {
+    if (!draft || draft.amount == null || missing) return;
+    if (draft.kind === "owed") {
+      onOwed({ customer: draft.customer, job: draft.job, amount: draft.amount });
+      setSaved(`Saved: ${draft.customer} owes ${money(draft.amount)} for ${draft.job}.`);
+    } else {
+      onEntry({
+        direction: draft.kind,
+        amount: draft.amount,
+        who: draft.who,
+        what: draft.what || (draft.kind === "in" ? "Job payment" : "Expense"),
+        category: draft.kind === "out" ? draft.category : "job",
+      });
+      setSaved(`Saved: ${money(draft.amount)} ${draft.kind === "in" ? "came in" : "went out"}${draft.what ? ` for ${draft.what}` : ""}.`);
+    }
+    setSaid("");
+  }
+
+  return (
+    <section className="flex flex-col gap-3 rounded-lg border border-accent/50 bg-surface px-3 py-3">
+      <div className="flex items-center gap-3">
+        {canListen ? (
+          <button
+            type="button"
+            onClick={listen}
+            aria-label={listening ? "Stop listening" : "Say a job"}
+            className={`flex size-14 shrink-0 items-center justify-center rounded-full ${
+              listening ? "animate-pulse bg-out text-bg" : "bg-accent text-accent-fg"
+            }`}
+          >
+            <Mic className="size-6" />
+          </button>
+        ) : null}
+        <div className="min-w-0">
+          <h2 className="font-display text-xl font-semibold tracking-tight">
+            {listening ? "Listening…" : canListen ? "Say it, don't type it" : "Type it like you'd say it"}
+          </h2>
+          <p className="text-sm leading-relaxed text-muted">
+            "Alvarez owes 1200 for the backyard slab." "Kim paid me 800." "Spent 85 on gas."
+          </p>
+        </div>
+      </div>
+      <input
+        aria-label="What you said"
+        value={said}
+        onChange={(e) => {
+          setSaid(e.target.value);
+          setSaved("");
+        }}
+        placeholder={canListen ? "Or type it here" : "Alvarez owes 1200 for the backyard slab"}
+        className="h-11 rounded-md border border-border bg-bg px-3 text-base text-fg outline-none placeholder:text-subtle"
+      />
+      {error ? <p className="text-sm text-out">{error}</p> : null}
+      {draft ? (
+        <div className="flex flex-col gap-2 rounded-md border border-border bg-bg px-3 py-2">
+          <p className="text-xs font-semibold tracking-widest text-accent uppercase">
+            {draft.kind === "owed" ? "Someone owes you" : draft.kind === "in" ? "Money in" : "Money out"}
+          </p>
+          <p className="text-base text-fg">
+            {draft.kind === "owed"
+              ? `${draft.customer || "Who?"} · ${draft.job || "What job?"}`
+              : `${draft.what || (draft.kind === "in" ? "Job payment" : "Expense")}${draft.who ? ` · ${draft.who}` : ""}${
+                  draft.kind === "out" ? ` · ${categoryLabel(draft.category)}` : ""
+                }`}
+          </p>
+          <p className={`font-display text-2xl font-semibold ${draft.kind === "out" ? "text-out" : draft.kind === "in" ? "text-in" : "text-accent"}`}>
+            {draft.amount != null ? money(draft.amount) : "$?"}
+          </p>
+          {missing ? <p className="text-sm text-out">{missing}</p> : null}
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" className="h-11 rounded-md border border-border text-sm text-fg" onClick={() => setSaid("")}>
+              Clear
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(missing)}
+              className="h-11 rounded-md bg-accent text-sm font-semibold text-accent-fg disabled:opacity-50"
+              onClick={save}
+            >
+              Save it
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {saved ? (
+        <p className="text-sm text-in" aria-live="polite">
+          {saved}
+        </p>
+      ) : null}
+    </section>
   );
 }
 

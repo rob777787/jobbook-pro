@@ -686,3 +686,115 @@ export function e164(phone: string | undefined) {
   if (digits.length === 11 && digits.startsWith("1")) return `+${digits}`;
   return null;
 }
+
+// ── Voice entry ──────────────────────────────────────────────────────────────
+
+export type Spoken =
+  | { kind: "owed"; customer: string; job: string; amount: number | null }
+  | { kind: "in"; who: string; what: string; amount: number | null }
+  | { kind: "out"; who: string; what: string; amount: number | null; category: Category };
+
+const WORD_NUMBERS: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  eleven: 11, twelve: 12, fifteen: 15, twenty: 20, thirty: 30, forty: 40, fifty: 50,
+  sixty: 60, seventy: 70, eighty: 80, ninety: 90,
+};
+
+function titleCase(s: string) {
+  return s
+    .trim()
+    .split(/\s+/)
+    .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : w))
+    .join(" ");
+}
+
+function tidy(s: string) {
+  return s
+    .replace(/\s+/g, " ")
+    .replace(/^(?:and|the|a|my|our|for|to|on|from|of|at|with|,|\.)\s+/i, "")
+    .replace(/[\s,.]+$/g, "")
+    .trim();
+}
+
+/** The dollar amount in a spoken sentence, and the sentence with it taken out. */
+function spokenAmount(text: string): { amount: number | null; rest: string } {
+  let t = text.replace(/\b(\w+)\s+(thousand|grand|hundred)\b/gi, (m, w: string, unit: string) => {
+    const n = WORD_NUMBERS[w.toLowerCase()];
+    return n ? `${n} ${unit}` : m;
+  });
+  const re = /\$?\s?(\d[\d,]*(?:\.\d{1,2})?)\s*(k\b|thousand|grand|hundred)?(?:\s*(?:dollars|bucks|usd))?/i;
+  const m = re.exec(t);
+  if (!m) return { amount: null, rest: text };
+  let n = Number(m[1].replace(/,/g, ""));
+  const unit = (m[2] ?? "").toLowerCase();
+  if (unit === "k" || unit === "thousand" || unit === "grand") n *= 1000;
+  if (unit === "hundred") n *= 100;
+  t = t.slice(0, m.index) + " " + t.slice(m.index + m[0].length);
+  return { amount: Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null, rest: t };
+}
+
+/**
+ * Turn something said out loud into a draft the owner checks before saving.
+ * "Alvarez owes 1200 for the backyard slab" → a job someone owes you.
+ * "Kim paid me 800 for the patio" → money in. "Spent 85 on gas" → money out.
+ */
+export function parseSpoken(said: string): Spoken {
+  const raw = said.trim().replace(/^(?:ok(?:ay)?|so|um+|uh+)[,\s]+/i, "").replace(/^(?:log|add|new job|new|put)[:,\s]+/i, "");
+  const { amount, rest } = spokenAmount(raw);
+  const lower = rest.toLowerCase();
+
+  const outWords = /\b(spent|bought|buy|cost|gas|fuel|diesel|materials?|supplies|lumber|home depot|lowe'?s|paid (?:my|the|our) (?:helper|crew|guy|worker)s?|paid for)\b/;
+  const inWords = /\b(paid me|got paid|received|collected|cash from|check from|payment from)\b/;
+  const owedWords = /\b(owes?|owing|bill|invoice|charge)\b/;
+
+  if (inWords.test(lower) && !owedWords.test(lower)) {
+    let who = "";
+    let what = "";
+    const a = /^(.*?)\s+paid me\b(.*)$/i.exec(rest);
+    const b = /\b(?:from)\s+([a-z' .-]+?)(?:\s+for\s+(.*))?$/i.exec(rest);
+    if (a) {
+      who = a[1];
+      what = a[2].replace(/^\s*(?:for|on)\s+/i, "");
+    } else if (b) {
+      who = b[1];
+      what = b[2] ?? "";
+    }
+    if (!what) what = /\bfor\s+(.*)$/i.exec(rest)?.[1] ?? "";
+    return { kind: "in", who: titleCase(tidy(who.replace(/\b(got paid|received|collected)\b/gi, ""))), what: tidy(what), amount };
+  }
+
+  if (outWords.test(lower) && !owedWords.test(lower)) {
+    const category: Category = /\b(gas|fuel|diesel|truck)\b/.test(lower)
+      ? "fuel"
+      : /\b(helper|crew|guy|worker|labor)s?\b/.test(lower)
+        ? "labor"
+        : /\b(materials?|supplies|lumber|concrete|paint|tile|home depot|lowe'?s|rebar|wood|pipe)\b/.test(lower)
+          ? "materials"
+          : "other";
+    const at = /\b(?:at|from)\s+([a-z' &.-]+?)(?:\s+for\s+.*)?$/i.exec(rest)?.[1] ?? "";
+    let what = rest
+      .replace(/\b(?:i\s+)?(spent|bought|paid for|paid|cost)\b/gi, " ")
+      .replace(/\b(?:at|from)\s+[a-z' &.-]+?(?=\s+for\b|$)/i, " ");
+    what = tidy(what.replace(/^\s*(?:on|for)\s+/i, ""));
+    return { kind: "out", who: titleCase(tidy(at)), what: what || categoryLabel(category), amount, category };
+  }
+
+  // Default: someone owes you for a job.
+  let customer = "";
+  let job = "";
+  const owes = /^(.*?)\s+(?:owes?|owing)(?:\s+me)?\b(.*)$/i.exec(rest);
+  const bill = /\b(?:bill|invoice|charge)\s+(.+?)\s+for\s+(.*)$/i.exec(rest);
+  if (owes) {
+    customer = owes[1];
+    job = owes[2].replace(/^\s*(?:me\s+)?(?:for|on)\s+/i, "");
+  } else if (bill) {
+    customer = bill[1];
+    job = bill[2];
+  } else {
+    const comma = rest.split(/,|\bfor\b/i).map((s) => s.trim()).filter(Boolean);
+    customer = comma[0] ?? "";
+    job = comma.slice(1).join(" ");
+  }
+  job = job.replace(/^\s*(?:the|a)\s+/i, "");
+  return { kind: "owed", customer: titleCase(tidy(customer)), job: tidy(job), amount };
+}
