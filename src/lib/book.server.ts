@@ -392,7 +392,9 @@ export async function sendOwnerList(userId: string, mode: "morning" | "asked", l
 }
 
 /**
- * The scheduled run (hourly). Each owner gets one morning note per local day,
+ * The scheduled run. Supabase pg_cron calls /api/cron/morning every hour
+ * (job "jobbook-morning" in the Jobbook database), and Vercel Cron calls it once
+ * a day as a backup. Each owner gets one morning note per local day,
  * at 7 AM in their time zone, or on the first run after 7 AM if the timer was
  * late. A run by hand after 7 AM sends any note that hasn't gone out today.
  */

@@ -175,8 +175,8 @@ export default defineConfig(({ command, isPreview }) => ({
             // manifest + head-tag middleware). Nitro v3 defaults serverDir to
             // false, so removing this silently unwires /?install=1 on deploys.
             serverDir: "./server",
-            // Hourly: each owner gets the morning note at 7 AM in their own time zone.
-            vercel: { config: { crons: [{ path: "/api/cron/morning", schedule: "0 * * * *" }] } },
+            // Daily backup run (Hobby plan allows one a day). The hourly run comes from Supabase pg_cron; see README note in book.server.ts.
+            vercel: { config: { crons: [{ path: "/api/cron/morning", schedule: "0 15 * * *" }] } },
           }),
         ]
       : []),
