@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
-import { deletePhoto, listMyPhotos, showJobPhotos, uploadPhoto } from "@/lib/site.functions";
-import type { MyPhoto, PhotoKind } from "@/lib/site.server";
+import {
+  askForReviewByEmail,
+  deletePhoto,
+  listMyPhotos,
+  listMyReviews,
+  reviewLink,
+  showJobPhotos,
+  showReview,
+  uploadPhoto,
+} from "@/lib/site.functions";
+import type { MyPhoto, MyReview, PhotoKind } from "@/lib/site.server";
 
 /** Shrink a phone photo to a JPEG at most `max` px on its long side. Returns base64 without the data: prefix. */
 async function shrink(file: File, max: number, quality: number): Promise<string> {
@@ -54,4 +63,45 @@ export function usePhotos(userId: string | null, beforeWrite: () => Promise<void
   }, []);
 
   return { photos, busy, add, remove, show };
+}
+
+export function useReviews(userId: string | null, beforeWrite: () => Promise<void>) {
+  const [reviews, setReviews] = useState<MyReview[]>([]);
+
+  const refresh = useCallback(() => {
+    if (!userId) return;
+    listMyReviews()
+      .then(setReviews)
+      .catch(() => undefined);
+  }, [userId]);
+
+  useEffect(() => {
+    refresh();
+    if (!userId) return;
+    const onVis = () => document.visibilityState === "visible" && refresh();
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [userId, refresh]);
+
+  const link = useCallback(
+    async (invoiceId: string) => {
+      await beforeWrite();
+      return (await reviewLink({ data: { invoiceId } })).url;
+    },
+    [beforeWrite],
+  );
+
+  const email = useCallback(
+    async (invoiceId: string) => {
+      await beforeWrite();
+      return askForReviewByEmail({ data: { invoiceId } });
+    },
+    [beforeWrite],
+  );
+
+  const show = useCallback(async (id: string, on: boolean) => {
+    setReviews(await showReview({ data: { id, show: on } }));
+  }, []);
+
+  return { reviews, link, email, show };
 }

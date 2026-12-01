@@ -107,7 +107,7 @@ function displayName(shop: string) {
 type MailResult = { status: "accepted" | "failed"; providerId?: string; error?: string };
 
 /** One real send through Resend. Returns what Resend answered; never pretends. */
-async function sendMail(to: string, mail: MailContent, book: Book, replyTo?: string): Promise<MailResult> {
+export async function sendMail(to: string, mail: MailContent, book: Book, replyTo?: string): Promise<MailResult> {
   const key = env("RESEND_API_KEY");
   if (!key) return { status: "failed", error: MAIL_NOT_SET_UP };
   const from = await fromStatus(book);
@@ -229,6 +229,11 @@ export async function readBook(userId: string): Promise<{ book: Book; updatedAt:
   const book = normalize(data as Partial<Book>);
   if (!book) return null;
   return { book, updatedAt: new Date(row.updated_at).toISOString() };
+}
+
+/** For other server modules that add to the server-kept logs (sends). */
+export async function writeBookForServer(userId: string, book: Book) {
+  return writeBook(userId, book);
 }
 
 async function writeBook(userId: string, book: Book) {
@@ -595,7 +600,7 @@ export async function ensurePayToken(userId: string, invoiceId: string): Promise
   return token;
 }
 
-async function findByToken(token: string): Promise<{ userId: string; book: Book; inv: Invoice } | null> {
+export async function findByToken(token: string): Promise<{ userId: string; book: Book; inv: Invoice } | null> {
   if (!/^[A-Za-z0-9-]{20,80}$/.test(token)) return null;
   const sql = await getSql();
   const rows = await sql<{ user_id: string; data: unknown }>`

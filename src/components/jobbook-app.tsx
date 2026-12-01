@@ -54,7 +54,7 @@ import {
   uid,
 } from "@/lib/jobbook";
 import { useBook } from "@/lib/use-book";
-import { usePhotos } from "@/lib/use-photos";
+import { usePhotos, useReviews } from "@/lib/use-photos";
 import type { MyPhoto, PhotoKind } from "@/lib/site.server";
 
 type Panel = "in" | "out" | "owed" | null;
@@ -117,6 +117,7 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
     saveNow,
   } = useBook(userId);
   const pics = usePhotos(userId, saveNow);
+  const asks = useReviews(userId, saveNow);
   const [siteCopied, setSiteCopied] = useState(false);
   const [month, setMonth] = useState(currentMonth);
   const [panel, setPanel] = useState<Panel>(null);
@@ -773,6 +774,7 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
                       >
                         Card was disputed
                       </button>
+                      <ReviewAsk inv={inv} shop={book.shop} asks={asks} mailReady={mailReady} />
                       <JobPhotos inv={inv} pics={pics} />
                     </li>
                   ))}
@@ -1344,6 +1346,106 @@ function OwedCard({
 }
 
 type Pics = ReturnType<typeof usePhotos>;
+type Asks = ReturnType<typeof useReviews>;
+
+/** After a job is paid: ask the customer for a review, or show the one they left. */
+function ReviewAsk({ inv, shop, asks, mailReady }: { inv: Invoice; shop: string; asks: Asks; mailReady: boolean | null }) {
+  const review = asks.reviews.find((r) => r.invoiceId === inv.id);
+  const [busy, setBusy] = useState<null | "text" | "email">(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const sent = inv.sends.filter((x) => x.kind === "review").at(-1);
+
+  if (review) {
+    return (
+      <div className="flex flex-col gap-1 rounded-md border border-border bg-bg px-3 py-2">
+        <p className="text-sm text-accent" aria-label={`${review.stars} of 5 stars`}>
+          {"★".repeat(review.stars)}
+          <span className="text-subtle">{"★".repeat(5 - review.stars)}</span>
+        </p>
+        {review.body ? <p className="text-sm leading-relaxed text-fg">“{review.body}”</p> : null}
+        <label className="flex items-center gap-2 text-sm text-muted">
+          <input
+            type="checkbox"
+            className="size-5 accent-[var(--color-accent)]"
+            checked={review.public}
+            onChange={(e) => void asks.show(review.id, e.target.checked).catch(() => undefined)}
+          />
+          Show on my public page
+        </label>
+      </div>
+    );
+  }
+
+  async function text() {
+    setBusy("text");
+    setMsg(null);
+    try {
+      const url = await asks.link(inv.id);
+      if (!url) throw new Error("Couldn't make the review link. Try again.");
+      const first = inv.customer.split(" ")[0] || inv.customer;
+      window.location.href = smsHref(
+        inv.phone ?? "",
+        `Hi ${first}, thanks for choosing ${shop || "us"}! Would you leave a quick review? ${url}`,
+      );
+      setMsg({ ok: true, text: "Your texting app opened with the review link. It's sent once you press send there." });
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : "Couldn't make the review link." });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function email() {
+    setBusy("email");
+    setMsg(null);
+    try {
+      const r = await asks.email(inv.id);
+      setMsg(r.ok ? { ok: true, text: "Review request sent. Resend accepted it." } : { ok: false, text: r.error ?? "It did not send." });
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : "Could not reach the server. Nothing was sent." });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          disabled={busy !== null}
+          className="flex h-11 items-center justify-center gap-2 rounded-md border border-accent text-sm font-semibold text-fg disabled:opacity-60"
+          onClick={text}
+        >
+          <MessageSquare className="size-4" />
+          Text for a review
+        </button>
+        <button
+          type="button"
+          disabled={busy !== null || !isEmail(inv.email) || mailReady === false}
+          className="flex h-11 items-center justify-center gap-2 rounded-md border border-border text-sm text-fg disabled:opacity-50"
+          onClick={email}
+        >
+          <Mail className="size-4" />
+          {busy === "email" ? "Sending" : "Email for a review"}
+        </button>
+      </div>
+      {msg ? (
+        <p className={`text-sm ${msg.ok ? "text-in" : "text-out"}`} aria-live="polite">
+          {msg.text}
+        </p>
+      ) : sent ? (
+        <p className={`text-sm ${sent.status === "accepted" ? "text-muted" : "text-out"}`}>
+          {sent.status === "accepted"
+            ? `Review request emailed ${whenText(sent.at)} to ${sent.to}. No review yet.`
+            : `Review request did not send (${whenText(sent.at)}). ${sent.error ?? ""}`}
+        </p>
+      ) : (
+        <p className="text-sm text-muted">Paid. Ask {inv.customer} for a review while the job is fresh.</p>
+      )}
+    </div>
+  );
+}
 
 /** Before and after photos for one job. Shown on the public page unless the owner hides them. */
 function JobPhotos({ inv, pics }: { inv: Invoice; pics: Pics }) {

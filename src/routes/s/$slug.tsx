@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
-import { MessageSquare, Phone } from "lucide-react";
+import { MessageSquare, Phone, Star } from "lucide-react";
 import { getSite } from "@/lib/site.functions";
 import type { PublicWork } from "@/lib/site.server";
 
@@ -49,6 +49,14 @@ function PublicSitePage() {
 
         <section className="flex flex-col gap-4">
           <h1 className="font-display text-5xl leading-none font-semibold tracking-tight">{site.shop}</h1>
+          {site.rating ? (
+            <p className="flex items-center gap-2 text-base text-fg">
+              <Stars n={Math.round(site.rating.average)} />
+              <span>
+                {site.rating.average.toFixed(1)} from {site.rating.count} customer{site.rating.count === 1 ? "" : "s"}
+              </span>
+            </p>
+          ) : null}
           {site.line ? <p className="max-w-xl text-lg leading-relaxed text-muted">{site.line}</p> : null}
           {site.phone ? <p className="text-base text-fg">{site.phone}</p> : null}
         </section>
@@ -64,6 +72,24 @@ function PublicSitePage() {
                 </li>
               ))}
             </ol>
+          </section>
+        ) : null}
+
+        {site.reviews.length ? (
+          <section className="flex flex-col gap-4 border-t border-border pt-8">
+            <h2 className="font-display text-2xl font-semibold tracking-tight">What customers say</h2>
+            <ul className="flex flex-col">
+              {site.reviews.map((r, i) => (
+                <li key={i} className="flex flex-col gap-2 border-b border-border py-4 last:border-b-0">
+                  <Stars n={r.stars} />
+                  {r.body ? <p className="text-lg leading-relaxed text-fg">{r.body}</p> : null}
+                  <p className="text-sm text-muted">
+                    {r.name}
+                    {r.job ? ` · ${r.job}` : ""} · {monthText(r.month)}
+                  </p>
+                </li>
+              ))}
+            </ul>
           </section>
         ) : null}
 
@@ -98,6 +124,16 @@ function PublicSitePage() {
         </div>
       ) : null}
     </main>
+  );
+}
+
+function Stars({ n }: { n: number }) {
+  return (
+    <span className="flex gap-0.5" role="img" aria-label={`${n} of 5 stars`}>
+      {[1, 2, 3, 4, 5].map((i) => (
+        <Star key={i} className={`size-4 ${i <= n ? "fill-accent text-accent" : "text-subtle"}`} strokeWidth={1.5} />
+      ))}
+    </span>
   );
 }
 

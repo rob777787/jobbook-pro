@@ -22,7 +22,7 @@ export type Entry = {
   sourceInvoiceId?: string;
 };
 
-export type SendKind = "invoice" | "reminder";
+export type SendKind = "invoice" | "reminder" | "review";
 
 /** One real attempt to email a customer. Written only by the server. */
 export type Send = {
@@ -319,7 +319,7 @@ export function isEmail(s: string | undefined | null) {
 function normalizeSend(raw: unknown): Send | null {
   if (!raw || typeof raw !== "object") return null;
   const x = raw as Partial<Send>;
-  if (x.kind !== "invoice" && x.kind !== "reminder") return null;
+  if (x.kind !== "invoice" && x.kind !== "reminder" && x.kind !== "review") return null;
   if (x.status !== "accepted" && x.status !== "failed") return null;
   if (typeof x.at !== "string" || typeof x.to !== "string") return null;
   return {
