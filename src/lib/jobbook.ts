@@ -57,6 +57,10 @@ export type Book = {
   phone: string;
   notifyPhone: string;
   ownerEmail: string;
+  /** The address invoices should come from, on the verified sending domain. */
+  fromEmail: string;
+  /** IANA time zone for the 7 AM note, e.g. America/Los_Angeles. */
+  timeZone: string;
   line: string;
   services: [string, string, string];
   sample: boolean;
@@ -154,6 +158,8 @@ function seed(): Book {
     phone: "(310) 555-0148",
     notifyPhone: "",
     ownerEmail: "",
+    fromEmail: "",
+    timeZone: "",
     line: "Driveways, slabs, and small pads. We show up, pour, and leave it finished.",
     services: ["Driveways and aprons", "Patios and backyard slabs", "Small commercial pads"],
     sample: true,
@@ -254,6 +260,8 @@ export function emptyBook(shop = "My company"): Book {
     phone: "",
     notifyPhone: "",
     ownerEmail: "",
+    fromEmail: "",
+    timeZone: "",
     line: "",
     services: ["", "", ""],
     sample: false,
@@ -339,6 +347,8 @@ export function normalize(data: Partial<Book> | null | undefined): Book | null {
     phone: typeof data.phone === "string" ? data.phone : "",
     notifyPhone: typeof data.notifyPhone === "string" ? data.notifyPhone : "",
     ownerEmail: typeof data.ownerEmail === "string" ? data.ownerEmail : "",
+    fromEmail: typeof data.fromEmail === "string" ? data.fromEmail : "",
+    timeZone: typeof data.timeZone === "string" ? data.timeZone : "",
     line: typeof data.line === "string" ? data.line : "",
     services,
     sample: !!data.sample,

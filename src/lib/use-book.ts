@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type Book, loadBook, normalize, readSaved, writeSaved } from "@/lib/jobbook";
 import { emailCustomer, emailMeTheList, openMyBook, saveMyBook } from "@/lib/book.functions";
-import type { OwnerNote } from "@/lib/book.server";
+import type { Access, FromStatus, OwnerNote } from "@/lib/book.server";
 
 /** Which account the copy saved on this phone belongs to (set once it is on an account). */
 const OWNER_KEY = "jobbook-v3-account";
@@ -35,7 +35,10 @@ export function useBook(userId: string | null = null) {
   const [ready, setReady] = useState(false);
   const [sync, setSync] = useState<SyncState>("local");
   const [mailReady, setMailReady] = useState<boolean | null>(null);
-  const [lastNote, setLastNote] = useState<OwnerNote | null>(null);
+  const [notes, setNotes] = useState<OwnerNote[]>([]);
+  const [from, setFrom] = useState<FromStatus | null>(null);
+  const [access, setAccess] = useState<Access | null>(null);
+  const [stripeReady, setStripeReady] = useState<boolean | null>(null);
   const [imported, setImported] = useState(false);
   const pending = useRef<Book | null>(null);
   const timer = useRef<number | undefined>(undefined);
@@ -63,18 +66,32 @@ export function useBook(userId: string | null = null) {
     pending.current = null;
     setSync("saving");
     try {
-      await saveMyBook({ data: { book: next } });
+      const r = await saveMyBook({ data: { book: next } });
+      setFrom(r.from);
       setSync(pending.current ? "saving" : "saved");
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && /free stretch is over/.test(err.message)) {
+        pending.current = null;
+        void pull().catch(() => undefined);
+        return;
+      }
       pending.current = pending.current ?? next;
       setSync("offline");
     }
   }, [userId]);
 
+  const flushRef = useRef<() => Promise<void>>(async () => undefined);
   const pull = useCallback(async () => {
     if (!userId) return;
     const phone = ownsLocal() ? readSaved() : null;
     const r = await openMyBook({ data: { phoneBook: readOwner() === userId ? null : phone } });
+    setAccess(r.access);
+    setStripeReady(r.stripeReady);
+    setMailReady(r.mailReady);
+    setNotes(r.notes);
+    setFrom(r.from);
+    setSync("saved");
+    if (!r.book) return;
     const server = normalize(r.book);
     if (server && !pending.current) {
       setBook(server);
@@ -90,9 +107,16 @@ export function useBook(userId: string | null = null) {
       writeSaved(server);
     }
     setImported(r.imported);
-    setMailReady(r.mailReady);
-    setLastNote(r.lastNote);
-    setSync("saved");
+    if (server && !server.timeZone) {
+      // First open: remember this phone's time zone for the 7 AM note.
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if (tz) {
+        const withTz = { ...server, timeZone: tz };
+        setBook(withTz);
+        pending.current = withTz;
+        window.setTimeout(() => void flushRef.current(), 0);
+      }
+    }
   }, [userId, ownsLocal]);
 
   useEffect(() => {
@@ -119,6 +143,8 @@ export function useBook(userId: string | null = null) {
       cancelled = true;
     };
   }, [userId, pull, ownsLocal]);
+
+  flushRef.current = flush;
 
   // Second phone: pick up changes when the app comes back to the front.
   useEffect(() => {
@@ -167,7 +193,7 @@ export function useBook(userId: string | null = null) {
   async function sendOwnerList() {
     await flush();
     const r = await emailMeTheList();
-    setLastNote(r.lastNote);
+    setNotes(r.notes);
     return r;
   }
 
@@ -176,7 +202,10 @@ export function useBook(userId: string | null = null) {
     ready,
     sync,
     mailReady,
-    lastNote,
+    notes,
+    from,
+    access,
+    stripeReady,
     imported,
     touch,
     replace,

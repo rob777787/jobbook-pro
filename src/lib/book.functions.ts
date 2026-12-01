@@ -2,19 +2,40 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { authMiddleware } from "./auth/middleware";
 
-/** Load (or start) the signed-in owner's book. `phoneBook` is what this phone had saved, used only the first time. */
+/**
+ * Load (or start) the signed-in owner's book. `phoneBook` is what this phone had
+ * saved, used only the first time. When the free stretch is over and there is no
+ * active plan, the book is not sent: it stays closed until the plan starts.
+ */
 export const openMyBook = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator(z.object({ phoneBook: z.unknown().optional() }))
   .handler(async ({ context, data }) => {
-    const { startBook, mailReady, lastOwnerNote } = await import("./book.server");
-    const started = await startBook(context.userId, data.phoneBook ?? null);
+    const server = await import("./book.server");
+    const access = await server.accessFor(context.userId);
+    const stripeReady = Boolean(access.payUrl);
+    if (access.state === "locked") {
+      return {
+        book: null,
+        updatedAt: null,
+        imported: false,
+        mailReady: server.mailReady(),
+        from: null,
+        notes: [],
+        access,
+        stripeReady,
+      };
+    }
+    const started = await server.startBook(context.userId, data.phoneBook ?? null);
     return {
       book: started.book,
       updatedAt: started.updatedAt,
       imported: started.imported,
-      mailReady: mailReady(),
-      lastNote: await lastOwnerNote(context.userId),
+      mailReady: server.mailReady(),
+      from: await server.fromStatus(started.book),
+      notes: await server.ownerNotes(context.userId),
+      access,
+      stripeReady,
     };
   });
 
@@ -22,9 +43,9 @@ export const saveMyBook = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator(z.object({ book: z.unknown() }))
   .handler(async ({ context, data }) => {
-    const { saveBook } = await import("./book.server");
+    const { saveBook, fromStatus } = await import("./book.server");
     const saved = await saveBook(context.userId, data.book);
-    return { updatedAt: saved.updatedAt };
+    return { updatedAt: saved.updatedAt, from: await fromStatus(saved.book) };
   });
 
 export const emailCustomer = createServerFn({ method: "POST" })
@@ -45,7 +66,7 @@ export const emailCustomer = createServerFn({ method: "POST" })
 export const emailMeTheList = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
-    const { sendOwnerList, lastOwnerNote } = await import("./book.server");
+    const { sendOwnerList, ownerNotes } = await import("./book.server");
     const r = await sendOwnerList(context.userId, "asked");
-    return { sent: r.sent, reason: r.reason, lastNote: await lastOwnerNote(context.userId) };
+    return { sent: r.sent, reason: r.reason, notes: await ownerNotes(context.userId) };
   });

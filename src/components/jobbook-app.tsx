@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { signOut } from "@/lib/auth/client";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
+import type { Access } from "@/lib/book.server";
 import {
   CATEGORIES,
   type Book,
@@ -93,7 +94,10 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
     ready,
     sync,
     mailReady,
-    lastNote,
+    notes,
+    from,
+    access,
+    stripeReady,
     imported,
     touch: save,
     replace,
@@ -285,6 +289,29 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
 
   const firstAge = callFirst ? dueStatus(callFirst) : null;
 
+  if (access?.state === "locked") {
+    return (
+      <main className="min-h-dvh bg-bg text-fg">
+        <div className="mx-auto flex w-full max-w-lg flex-col gap-5 px-4 pt-10 pb-16">
+          <p className="font-display text-xs font-semibold tracking-widest text-accent uppercase">The book</p>
+          <h1 className="font-display text-3xl font-semibold tracking-tight">Your book is closed for now</h1>
+          <p className="text-sm leading-relaxed text-muted">
+            The free stretch ended {dayText(access.trialEndsAt)}. Everything you saved is kept. Start the $29 a month
+            plan and the book opens again, with everything included.
+          </p>
+          <PlanButton access={access} stripeReady={stripeReady} />
+          <button
+            type="button"
+            className="h-11 text-sm text-muted"
+            onClick={() => void signOut("/login").catch(() => undefined)}
+          >
+            Sign out{signInEmail ? ` (${signInEmail})` : ""}
+          </button>
+        </div>
+      </main>
+    );
+  }
+
   return (
     <main className="min-h-dvh bg-bg text-fg">
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 pt-6 pb-16 sm:px-8">
@@ -310,11 +337,33 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
           </p>
         </header>
 
+        <PlanCard access={access} stripeReady={stripeReady} />
+
         {book.sample ? (
           <p className="rounded-lg border border-border bg-surface px-3 py-2 text-sm leading-relaxed text-muted">
             Sample month so you can see the page. Your edits replace it.
           </p>
         ) : null}
+
+        <section className="flex flex-col gap-3 rounded-lg border border-border bg-surface px-3 py-3">
+          <h2 className="font-display text-xl font-semibold tracking-tight">Your company on invoices</h2>
+          <Field
+            label="Company name"
+            value={book.shop}
+            onChange={(v) => touch({ ...book, shop: v })}
+            placeholder="North Gate Concrete"
+          />
+          <Field
+            label="Invoices come from (email)"
+            value={book.fromEmail}
+            onChange={(v) => touch({ ...book, fromEmail: v })}
+            placeholder="billing@yourcompany.com"
+            type="email"
+          />
+          <p className={`text-sm leading-relaxed ${from?.mode === "own" ? "text-muted" : "text-out"}`}>
+            {from ? from.note : "Checking how email is set up."}
+          </p>
+        </section>
 
         <section className="flex flex-col gap-3 rounded-lg border border-border bg-surface px-3 py-3">
           <h2 className="font-display text-xl font-semibold tracking-tight">Who paid and who didn't</h2>
@@ -348,15 +397,39 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
             {mailReady === false
               ? "Email is not set up on this server yet, so no list or invoice can go out."
               : isEmail(book.ownerEmail)
-                ? "Each morning, if something changed, this list is emailed to you. You also get it when a job hits 30 days unpaid."
-                : "Save your email and this list is emailed to you each morning that something changed."}
+                ? `Every day at 7 AM (${tzLabel(book.timeZone)}) this list is emailed to you: who paid since the last note and who is still late. It goes out only if something is unpaid or someone paid.`
+                : "Save your email and this list is emailed to you every day at 7 AM, when something is unpaid or someone paid."}
           </p>
-          {lastNote ? (
-            <p className={`text-sm ${lastNote.status === "accepted" ? "text-muted" : "text-out"}`}>
-              {lastNote.status === "accepted"
-                ? `Last list emailed to ${lastNote.to} on ${whenText(lastNote.at)}. Resend accepted it.`
-                : `Last list to ${lastNote.to} on ${whenText(lastNote.at)} did not send. ${lastNote.error ?? ""}`}
-            </p>
+          <label className="flex flex-col gap-1 text-sm text-muted">
+            Your time zone, for the 7 AM email
+            <select
+              value={book.timeZone || ""}
+              onChange={(e) => touch({ ...book, timeZone: e.target.value })}
+              className="h-11 rounded-md border border-border bg-bg px-3 text-base text-fg outline-none"
+            >
+              {zoneOptions(book.timeZone).map((z) => (
+                <option key={z} value={z}>
+                  {tzLabel(z)}
+                </option>
+              ))}
+            </select>
+          </label>
+          {notes.length > 0 ? (
+            <div className="flex flex-col gap-1">
+              <p className="text-sm font-medium text-fg">Notes sent to you</p>
+              <ul className="flex flex-col gap-0.5 text-sm">
+                {notes.map((n) => (
+                  <li key={n.at + n.kind} className={n.status === "failed" ? "text-out" : "text-muted"}>
+                    {whenText(n.at)} · {n.kind === "morning" ? "7 AM note" : "You asked"} ·{" "}
+                    {n.status === "accepted"
+                      ? `to ${n.to}, Resend accepted it`
+                      : n.status === "skipped"
+                        ? "not sent, nothing unpaid and nobody paid"
+                        : `did not send. ${n.error ?? ""}`}
+                  </li>
+                ))}
+              </ul>
+            </div>
           ) : null}
           <button
             type="button"
@@ -688,6 +761,76 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
         />
       ) : null}
     </main>
+  );
+}
+
+function dayText(iso: string) {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-US", { month: "long", day: "numeric" });
+}
+
+const COMMON_ZONES = [
+  "America/Los_Angeles",
+  "America/Denver",
+  "America/Phoenix",
+  "America/Chicago",
+  "America/New_York",
+  "America/Anchorage",
+  "Pacific/Honolulu",
+];
+
+function zoneOptions(current: string) {
+  const here = typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "";
+  return [...new Set([current, here, ...COMMON_ZONES].filter(Boolean))];
+}
+
+function tzLabel(tz: string) {
+  if (!tz) return "Pacific time";
+  const names: Record<string, string> = {
+    "America/Los_Angeles": "Pacific time",
+    "America/Denver": "Mountain time",
+    "America/Phoenix": "Arizona time",
+    "America/Chicago": "Central time",
+    "America/New_York": "Eastern time",
+    "America/Anchorage": "Alaska time",
+    "Pacific/Honolulu": "Hawaii time",
+  };
+  return names[tz] ?? tz.replace(/_/g, " ");
+}
+
+function PlanButton({ access, stripeReady }: { access: Access | null; stripeReady: boolean | null }) {
+  if (!access) return null;
+  if (!stripeReady || !access.payUrl) {
+    return <p className="text-sm text-out">Payments are not set up on this server yet, so the plan can't be started.</p>;
+  }
+  return (
+    <a
+      href={access.payUrl}
+      className="flex h-12 items-center justify-center rounded-lg bg-accent text-sm font-semibold text-accent-fg"
+    >
+      Start the $29 a month plan
+    </a>
+  );
+}
+
+function PlanCard({ access, stripeReady }: { access: Access | null; stripeReady: boolean | null }) {
+  if (!access) return null;
+  if (access.state === "active") {
+    return (
+      <p className="rounded-lg border border-border bg-surface px-3 py-2 text-sm text-muted">
+        Plan: $29 a month, active. Everything is included.
+      </p>
+    );
+  }
+  return (
+    <section className="flex flex-col gap-2 rounded-lg border border-border bg-surface px-3 py-3">
+      <p className="text-sm leading-relaxed text-muted">
+        Free until {dayText(access.trialEndsAt)}. After that the book stays open with the $29 a month plan. Everything
+        is included.
+        {access.status && access.status !== "active" ? ` Last payment status: ${access.status.replace(/_/g, " ")}.` : ""}
+      </p>
+      <PlanButton access={access} stripeReady={stripeReady} />
+    </section>
   );
 }
 

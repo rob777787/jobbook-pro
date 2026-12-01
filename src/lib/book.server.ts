@@ -1,10 +1,10 @@
 /**
- * Server-only book storage and real email (Resend). Never import from client code;
- * server functions load this with a dynamic import.
+ * Server-only book storage, plan access, and real email (Resend). Never import
+ * from client code; server functions load this with a dynamic import.
  */
 import { getSql } from "./db";
 import { type Book, type Send, type SendKind, isEmail, normalize, sampleBook, uid } from "./jobbook";
-import { type MailContent, invoiceMail, listFingerprint, ownerList, ownerMail, reminderMail } from "./mail-content";
+import { type MailContent, invoiceMail, ownerList, ownerMail, reminderMail } from "./mail-content";
 
 const env = (key: string) => {
   const v = process.env[key]?.trim();
@@ -16,26 +16,90 @@ export function mailReady() {
 }
 
 export const MAIL_NOT_SET_UP = "Email is not set up on this server yet, so nothing was sent.";
+const TEST_SENDER = "onboarding@resend.dev";
+export const DEFAULT_TIME_ZONE = "America/Los_Angeles";
+
+// ── From-address ────────────────────────────────────────────────────────────
+
+const domainOf = (address: string) => address.trim().toLowerCase().split("@")[1] ?? "";
+
+type DomainCheck = { at: number; verified: boolean | null };
+const domainCache = new Map<string, DomainCheck>();
+
+/** Is this domain verified in Resend? null when the key can't list domains (sending-only key). */
+async function domainVerified(domain: string): Promise<boolean | null> {
+  const hit = domainCache.get(domain);
+  if (hit && Date.now() - hit.at < 10 * 60_000) return hit.verified;
+  let verified: boolean | null = null;
+  try {
+    const res = await fetch("https://api.resend.com/domains", {
+      headers: { Authorization: `Bearer ${env("RESEND_API_KEY")}` },
+    });
+    if (res.ok) {
+      const body = (await res.json()) as { data?: { name?: string; status?: string }[] };
+      verified = (body.data ?? []).some((d) => d.name?.toLowerCase() === domain && d.status === "verified");
+    }
+  } catch {
+    verified = null;
+  }
+  domainCache.set(domain, { at: Date.now(), verified });
+  return verified;
+}
+
+export type FromStatus = {
+  mode: "own" | "test" | "off";
+  /** The address mail goes out from. */
+  address: string;
+  /** One plain sentence for the owner. */
+  note: string;
+};
+
+/** Where this owner's mail comes from, and the sentence that explains it. */
+export async function fromStatus(book: Pick<Book, "fromEmail">): Promise<FromStatus> {
+  if (!mailReady()) return { mode: "off", address: "", note: "Email is not set up on this server yet, so nothing can go out." };
+  const configured = env("RESEND_FROM_EMAIL");
+  const testNote =
+    "Email still sends from the test sender, so it only arrives at the Resend signup address.";
+  if (!configured || !isEmail(configured)) return { mode: "test", address: TEST_SENDER, note: testNote };
+  const domain = domainOf(configured);
+  const verified = await domainVerified(domain);
+  if (verified === false) {
+    return {
+      mode: "test",
+      address: TEST_SENDER,
+      note: `${domain} is not verified in Resend yet. ${testNote}`,
+    };
+  }
+  const wanted = (book.fromEmail ?? "").trim();
+  const address = isEmail(wanted) && domainOf(wanted) === domain ? wanted : configured;
+  const mismatch = isEmail(wanted) && domainOf(wanted) !== domain;
+  return {
+    mode: "own",
+    address,
+    note: mismatch
+      ? `Only addresses at ${domain} can send, so mail comes from ${address}.`
+      : `Mail comes from ${address}.`,
+  };
+}
+
+function displayName(shop: string) {
+  return (shop || "Jobbook").replace(/[<>",;:@\\]/g, "").trim().slice(0, 60) || "Jobbook";
+}
 
 type MailResult = { status: "accepted" | "failed"; providerId?: string; error?: string };
 
-function fromAddress(shop: string) {
-  const base = env("RESEND_FROM") ?? "onboarding@resend.dev";
-  if (base.includes("<")) return base;
-  const name = (shop || "Jobbook").replace(/[<>",;:@\\]/g, "").trim().slice(0, 60) || "Jobbook";
-  return `${name} via Jobbook <${base}>`;
-}
-
 /** One real send through Resend. Returns what Resend answered; never pretends. */
-async function sendMail(to: string, mail: MailContent, shop: string, replyTo?: string): Promise<MailResult> {
+async function sendMail(to: string, mail: MailContent, book: Book, replyTo?: string): Promise<MailResult> {
   const key = env("RESEND_API_KEY");
   if (!key) return { status: "failed", error: MAIL_NOT_SET_UP };
+  const from = await fromStatus(book);
+  const name = from.mode === "own" ? displayName(book.shop) : `${displayName(book.shop)} via Jobbook`;
   try {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
       body: JSON.stringify({
-        from: fromAddress(shop),
+        from: `${name} <${from.address}>`,
         to: [to],
         subject: mail.subject,
         text: mail.text,
@@ -43,20 +107,99 @@ async function sendMail(to: string, mail: MailContent, shop: string, replyTo?: s
         ...(replyTo && isEmail(replyTo) ? { reply_to: replyTo } : {}),
       }),
     });
-    const body = (await res.json().catch(() => ({}))) as { id?: string; message?: string; name?: string };
+    const body = (await res.json().catch(() => ({}))) as { id?: string; message?: string };
     if (res.ok && body.id) return { status: "accepted", providerId: body.id };
     const message = body.message ?? `Resend answered ${res.status}.`;
     if (/verify a domain|testing emails/i.test(message)) {
       return {
         status: "failed",
-        error: "Resend turned it down: until a domain is added, it only delivers to the Resend signup email.",
+        error: "Resend turned it down: until a domain is verified, it only delivers to the Resend signup email.",
       };
     }
+    if (/domain is not verified|not verified/i.test(message)) domainCache.delete(domainOf(from.address));
     return { status: "failed", error: `Resend turned it down: ${message}` };
   } catch (err) {
     return { status: "failed", error: `Could not reach Resend: ${err instanceof Error ? err.message : "network error"}` };
   }
 }
+
+// ── Plan: free first stretch, then $29 a month ───────────────────────────────
+
+export const TRIAL_DAYS = 14;
+
+export type Access = {
+  state: "trial" | "active" | "locked";
+  /** When the free stretch ends (ISO). */
+  trialEndsAt: string;
+  /** Stripe status when there is a subscription. */
+  status: string | null;
+  /** Checkout link for this owner, or null when Stripe isn't set up. */
+  payUrl: string | null;
+};
+
+function payUrlFor(userId: string, email: string | null) {
+  const link = env("STRIPE_PAYMENT_LINK");
+  if (!link) return null;
+  const u = new URL(link);
+  u.searchParams.set("client_reference_id", userId);
+  if (email) u.searchParams.set("prefilled_email", email);
+  return u.toString();
+}
+
+export async function accessFor(userId: string): Promise<Access> {
+  const sql = await getSql();
+  const rows = await sql<{ created: string | Date; email: string | null; status: string | null }>`
+    select u."createdAt" as created, u.email, s.status
+    from "user" u left join jobbook_subscriptions s on s.user_id = u.id
+    where u.id = ${userId}`;
+  const row = rows[0];
+  const created = row ? new Date(row.created) : new Date();
+  const trialEnds = new Date(created.getTime() + TRIAL_DAYS * 86400000);
+  const status = row?.status ?? null;
+  const state: Access["state"] =
+    status === "active" ? "active" : Date.now() < trialEnds.getTime() ? "trial" : "locked";
+  return { state, trialEndsAt: trialEnds.toISOString(), status, payUrl: payUrlFor(userId, row?.email ?? null) };
+}
+
+export class BookLockedError extends Error {
+  constructor() {
+    super("Your free stretch is over. Start the $29 a month plan to open the book again.");
+    this.name = "BookLockedError";
+  }
+}
+
+async function requireOpen(userId: string) {
+  const access = await accessFor(userId);
+  if (access.state === "locked") throw new BookLockedError();
+  return access;
+}
+
+/** Called by the Stripe webhook. Only Stripe's signed events reach this. */
+export async function recordSubscription(input: {
+  userId?: string | null;
+  subscriptionId: string;
+  customerId?: string | null;
+  status: string;
+}) {
+  const sql = await getSql();
+  if (input.userId) {
+    const exists = await sql<{ id: string }>`select id from "user" where id = ${input.userId}`;
+    if (!exists[0]) return false;
+    await sql`
+      insert into jobbook_subscriptions (user_id, status, stripe_customer_id, stripe_subscription_id, updated_at)
+      values (${input.userId}, ${input.status}, ${input.customerId ?? null}, ${input.subscriptionId}, now())
+      on conflict (user_id) do update set status = excluded.status,
+        stripe_customer_id = coalesce(excluded.stripe_customer_id, jobbook_subscriptions.stripe_customer_id),
+        stripe_subscription_id = excluded.stripe_subscription_id, updated_at = now()`;
+    return true;
+  }
+  const rows = await sql<{ user_id: string }>`
+    update jobbook_subscriptions set status = ${input.status}, updated_at = now()
+    where stripe_subscription_id = ${input.subscriptionId} returning user_id`;
+  return rows.length > 0;
+}
+
+// ── Book storage ─────────────────────────────────────────────────────────────
 
 export async function readBook(userId: string): Promise<{ book: Book; updatedAt: string } | null> {
   const sql = await getSql();
@@ -86,6 +229,7 @@ async function writeBook(userId: string, book: Book) {
  * can't erase a send and nothing can fake one.
  */
 export async function saveBook(userId: string, incoming: unknown) {
+  await requireOpen(userId);
   const next = normalize(incoming as Partial<Book>);
   if (!next) throw new Error("That book could not be read.");
   const current = await readBook(userId);
@@ -110,6 +254,7 @@ export async function startBook(userId: string, fromPhone: unknown) {
 
 /** Email invoice / Send reminder: only ever to the customer email on that job, only when the owner presses it. */
 export async function emailCustomer(userId: string, invoiceId: string, kind: SendKind) {
+  await requireOpen(userId);
   const current = await readBook(userId);
   if (!current) throw new Error("No book saved yet.");
   const { book } = current;
@@ -126,7 +271,7 @@ export async function emailCustomer(userId: string, invoiceId: string, kind: Sen
   }
 
   const mail = kind === "invoice" ? invoiceMail(book, inv) : reminderMail(book, inv);
-  const result = await sendMail(to, mail, book.shop, book.ownerEmail);
+  const result = await sendMail(to, mail, book, book.ownerEmail);
   const send: Send = {
     id: uid(),
     kind,
@@ -145,36 +290,67 @@ export async function emailCustomer(userId: string, invoiceId: string, kind: Sen
     : { ok: false as const, error: result.error ?? "It did not send.", send, book: fresh, updatedAt };
 }
 
+// ── Owner notes ──────────────────────────────────────────────────────────────
+
 export type OwnerNote = {
   at: string;
   to: string;
-  status: "accepted" | "failed";
+  status: "accepted" | "failed" | "skipped";
   error: string | null;
   kind: string;
 };
 
-export async function lastOwnerNote(userId: string): Promise<OwnerNote | null> {
+export async function ownerNotes(userId: string, limit = 6): Promise<OwnerNote[]> {
   const sql = await getSql();
   const rows = await sql<{ sent_at: string | Date; to_addr: string; status: string; error: string | null; kind: string }>`
     select sent_at, to_addr, status, error, kind from jobbook_owner_notes
-    where user_id = ${userId} order by sent_at desc limit 1`;
-  const r = rows[0];
-  if (!r) return null;
-  return {
+    where user_id = ${userId} order by sent_at desc limit ${limit}`;
+  return rows.map((r) => ({
     at: new Date(r.sent_at).toISOString(),
     to: r.to_addr,
-    status: r.status === "accepted" ? "accepted" : "failed",
+    status: r.status === "accepted" ? "accepted" : r.status === "skipped" ? "skipped" : "failed",
     error: r.error,
     kind: r.kind,
-  };
+  }));
+}
+
+function asList(raw: unknown): string[] | null {
+  if (raw == null) return null;
+  const v = typeof raw === "string" ? JSON.parse(raw) : raw;
+  return Array.isArray(v) ? (v as string[]) : null;
+}
+
+/** The owner's local calendar day and hour in their time zone. */
+export function localClock(timeZone: string, now = new Date()) {
+  let tz = timeZone || DEFAULT_TIME_ZONE;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+  } catch {
+    tz = DEFAULT_TIME_ZONE;
+  }
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      hourCycle: "h23",
+    })
+      .formatToParts(now)
+      .map((p) => [p.type, p.value]),
+  );
+  return { day: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour), timeZone: tz };
 }
 
 /**
- * The owner's list. Goes ONLY to book.ownerEmail. Scheduled runs send only when
- * something is unpaid or paid and the list changed (or a job newly hit 30 days)
- * since the last accepted note; `asked` sends when the owner presses the button.
+ * The owner's list. Goes ONLY to book.ownerEmail, never a customer.
+ * - "morning": the daily note. Sent only if something is unpaid or a job was
+ *   marked paid since the last note; otherwise logged as skipped.
+ * - "asked": the owner pressed "Email me this list now"; always sends.
  */
-export async function sendOwnerList(userId: string, mode: "morning" | "asked") {
+export async function sendOwnerList(userId: string, mode: "morning" | "asked", localDay: string | null = null) {
+  await requireOpen(userId);
   const current = await readBook(userId);
   if (!current) return { sent: false, reason: "No book saved yet." };
   const { book } = current;
@@ -183,53 +359,75 @@ export async function sendOwnerList(userId: string, mode: "morning" | "asked") {
   if (!mailReady()) return { sent: false, reason: MAIL_NOT_SET_UP };
 
   const sql = await getSql();
-  const prev = await sql<{ fingerprint: string | null; flagged_ids: unknown }>`
-    select fingerprint, flagged_ids from jobbook_owner_notes
+  const prev = await sql<{ flagged_ids: unknown; paid_ids: unknown }>`
+    select flagged_ids, paid_ids from jobbook_owner_notes
     where user_id = ${userId} and status = 'accepted' order by sent_at desc limit 1`;
-  const flaggedRaw = prev[0]?.flagged_ids;
-  const flagged: string[] = Array.isArray(flaggedRaw)
-    ? (flaggedRaw as string[])
-    : typeof flaggedRaw === "string"
-      ? (JSON.parse(flaggedRaw) as string[])
-      : [];
-  const list = ownerList(book, flagged);
-  const fingerprint = listFingerprint(book);
+  const flagged = asList(prev[0]?.flagged_ids) ?? [];
+  const lastPaid = prev[0] ? asList(prev[0].paid_ids) : null;
+  const list = ownerList(book, { flagged, paidIds: lastPaid });
+
+  const log = (status: string, error: string | null, providerId: string | null, flaggedIds: string[], paidIds: string[]) => sql`
+    insert into jobbook_owner_notes (id, user_id, kind, to_addr, status, error, provider_id, flagged_ids, paid_ids, local_day)
+    values (${uid()}, ${userId}, ${mode}, ${to}, ${status}, ${error}, ${providerId},
+            ${JSON.stringify(flaggedIds)}::jsonb, ${JSON.stringify(paidIds)}::jsonb, ${localDay})`;
 
   if (mode === "morning") {
-    const nothing = list.late.length + list.waiting.length + list.paid.length === 0;
-    const unchanged = prev[0]?.fingerprint === fingerprint && list.newlyLate.length === 0;
-    if (nothing || unchanged) return { sent: false, reason: "Nothing changed since the last list." };
-  }
-
-  const result = await sendMail(to, ownerMail(book, list), book.shop);
-  const nowFlagged = [...new Set([...flagged, ...list.late.map((i) => i.id)])];
-  await sql`
-    insert into jobbook_owner_notes (id, user_id, kind, to_addr, status, error, provider_id, fingerprint, flagged_ids)
-    values (${uid()}, ${userId}, ${mode}, ${to}, ${result.status}, ${result.error ?? null}, ${result.providerId ?? null},
-            ${fingerprint}, ${JSON.stringify(result.status === "accepted" ? nowFlagged : flagged)}::jsonb)`;
-  return result.status === "accepted"
-    ? { sent: true, reason: null }
-    : { sent: false, reason: result.error ?? "It did not send." };
-}
-
-/** The scheduled morning run: every owner who saved an email. */
-export async function runMorningLists() {
-  const sql = await getSql();
-  const rows = await sql<{ user_id: string }>`
-    select user_id from jobbook_books where coalesce(data->>'ownerEmail', '') <> ''`;
-  let sent = 0;
-  let skipped = 0;
-  let failed = 0;
-  for (const { user_id } of rows) {
-    try {
-      const r = await sendOwnerList(user_id, "morning");
-      if (r.sent) sent += 1;
-      else if (r.reason === "Nothing changed since the last list.") skipped += 1;
-      else failed += 1;
-    } catch (err) {
-      failed += 1;
-      console.error("[morning] owner list failed", err);
+    const unpaid = list.late.length + list.waiting.length;
+    if (unpaid === 0 && list.paidSince.length === 0) {
+      await log("skipped", "Nothing unpaid and nobody paid since the last note.", null, flagged, lastPaid ?? []);
+      return { sent: false, reason: "Nothing to report." };
     }
   }
-  return { owners: rows.length, sent, skipped, failed };
+
+  const result = await sendMail(to, ownerMail(book, list), book);
+  const ok = result.status === "accepted";
+  await log(
+    result.status,
+    result.error ?? null,
+    result.providerId ?? null,
+    ok ? [...new Set([...flagged, ...list.late.map((i) => i.id)])] : flagged,
+    ok ? list.paidIds : (lastPaid ?? []),
+  );
+  return ok ? { sent: true, reason: null } : { sent: false, reason: result.error ?? "It did not send." };
+}
+
+/**
+ * The scheduled run (hourly). Each owner gets one morning note per local day,
+ * at 7 AM in their time zone, or on the first run after 7 AM if the timer was
+ * late. A run by hand after 7 AM sends any note that hasn't gone out today.
+ */
+export async function runMorningLists(now = new Date()) {
+  const sql = await getSql();
+  const rows = await sql<{ user_id: string; tz: string | null }>`
+    select user_id, data->>'timeZone' as tz from jobbook_books where coalesce(data->>'ownerEmail', '') <> ''`;
+  const result = { owners: rows.length, sent: 0, skipped: 0, notYet: 0, done: 0, locked: 0, failed: 0 };
+  for (const { user_id, tz } of rows) {
+    try {
+      const clock = localClock(tz ?? "", now);
+      if (clock.hour < 7) {
+        result.notYet += 1;
+        continue;
+      }
+      const already = await sql<{ n: number }>`
+        select count(*)::int as n from jobbook_owner_notes
+        where user_id = ${user_id} and kind = 'morning' and local_day = ${clock.day}`;
+      if (already[0]?.n) {
+        result.done += 1;
+        continue;
+      }
+      const access = await accessFor(user_id);
+      if (access.state === "locked") {
+        result.locked += 1;
+        continue;
+      }
+      const r = await sendOwnerList(user_id, "morning", clock.day);
+      if (r.sent) result.sent += 1;
+      else if (r.reason === "Nothing to report.") result.skipped += 1;
+      else result.failed += 1;
+    } catch (err) {
+      result.failed += 1;
+      console.error("[morning] owner note failed", err);
+    }
+  }
+  return result;
 }

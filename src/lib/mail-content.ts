@@ -6,7 +6,6 @@ import {
   invoiceAge,
   invoiceNo,
   money,
-  noticeText,
   openInvoices,
   paidInvoices,
 } from "./jobbook";
@@ -116,48 +115,54 @@ export function reminderMail(book: Book, inv: Invoice, now = new Date()): MailCo
 export type OwnerList = {
   late: Invoice[];
   waiting: Invoice[];
-  paid: Invoice[];
+  /** Marked paid since the last note to the owner. */
+  paidSince: Invoice[];
+  /** Every job marked paid right now, kept so the next note knows what is new. */
+  paidIds: string[];
   /** Jobs that reached 30 days unpaid and have not been flagged to the owner yet. */
   newlyLate: Invoice[];
 };
 
-export function ownerList(book: Book, alreadyFlagged: string[] = [], now = new Date()): OwnerList {
+export function ownerList(
+  book: Book,
+  last: { flagged: string[]; paidIds: string[] | null },
+  now = new Date(),
+): OwnerList {
   const open = openInvoices(book, now);
   const late = open.filter((i) => invoiceAge(i.date, now).late);
+  const paid = paidInvoices(book);
+  // First note ever: count jobs paid in the last 7 days as "since the last note".
+  const weekAgo = new Date(now.getTime() - 7 * 86400000).toISOString().slice(0, 10);
+  const paidSince = last.paidIds
+    ? paid.filter((i) => !last.paidIds!.includes(i.id))
+    : paid.filter((i) => (i.paidOn ?? "") >= weekAgo);
   return {
     late,
     waiting: open.filter((i) => !invoiceAge(i.date, now).late),
-    paid: paidInvoices(book),
-    newlyLate: late.filter((i) => !alreadyFlagged.includes(i.id)),
+    paidSince,
+    paidIds: paid.map((i) => i.id),
+    newlyLate: late.filter((i) => !last.flagged.includes(i.id)),
   };
 }
 
-/**
- * What changed since the last note to the owner, as a short fingerprint. The
- * morning list goes out only when this differs from the last one sent.
- */
-export function listFingerprint(book: Book) {
-  const open = openInvoices(book)
-    .map((i) => `${i.id}:${i.amount}`)
-    .sort()
-    .join(",");
-  const paid = paidInvoices(book)
-    .map((i) => i.id)
-    .sort()
-    .join(",");
-  return `open[${open}] paid[${paid}]`;
-}
-
-/** The one email the owner gets: who is late, who is not yet, who paid. Never sent to a customer. */
+/** The one email the owner gets: who paid since the last note, who is late, who is not late yet. Never sent to a customer. */
 export function ownerMail(book: Book, list: OwnerList, now = new Date()): MailContent {
   const shop = book.shop || "Jobbook";
   const head = list.newlyLate.length
     ? `${list.newlyLate.map((i) => i.customer).join(", ")} hit ${LATE_DAYS} days unpaid.`
     : "";
-  const subject = `${shop}: ${list.late.length} late, ${list.waiting.length} not late yet, ${list.paid.length} paid`;
-  const text = [head, head ? "" : null, noticeText(book, now), "", "This list is for you only. Jobbook does not send it to customers."]
-    .filter((l) => l !== null)
-    .join("\n");
+  const subject = `${shop}: ${list.paidSince.length} paid, ${list.late.length} late, ${list.waiting.length} not late yet`;
+  const line = (i: Invoice, tail: string) => `${i.customer}: ${i.job}, ${money(i.amount)}${tail ? ` (${tail})` : ""}`;
+  const block = (title: string, rows: string[]) => [title, ...(rows.length ? rows.map((r) => `- ${r}`) : ["- Nobody."]), ""];
+  const text = [
+    `${shop}: who paid and who didn't`,
+    "",
+    ...(head ? [head, ""] : []),
+    ...block("Paid since the last note", list.paidSince.map((i) => line(i, i.paidOn ? `paid ${i.paidOn}` : ""))),
+    ...block(`Late, ${LATE_DAYS} days or more`, list.late.map((i) => line(i, `${invoiceAge(i.date, now).days} days`))),
+    ...block("Not late yet", list.waiting.map((i) => line(i, `late in ${invoiceAge(i.date, now).daysUntilLate} days`))),
+    "This list is for you only. Jobbook does not send it to customers. Record only: Jobbook did not collect this money.",
+  ].join("\n");
   const row = (i: Invoice, tail: string) =>
     `<li style="margin:4px 0">${esc(i.customer)}: ${esc(i.job)}, ${esc(money(i.amount))}${tail ? ` <span style="color:#7a6f60">${esc(tail)}</span>` : ""}</li>`;
   const section = (title: string, items: string[]) =>
@@ -165,18 +170,9 @@ export function ownerMail(book: Book, list: OwnerList, now = new Date()): MailCo
   const html = wrap(`
     <h1 style="font-size:24px;margin:0 0 4px">${esc(shop)}: who paid and who didn't</h1>
     ${head ? `<p style="color:#a3372b;font-weight:600">${esc(head)}</p>` : ""}
-    ${section(
-      `Late, ${LATE_DAYS} days or more`,
-      list.late.map((i) => row(i, `${invoiceAge(i.date, now).days} days`)),
-    )}
-    ${section(
-      "Not late yet",
-      list.waiting.map((i) => row(i, `late in ${invoiceAge(i.date, now).daysUntilLate} days`)),
-    )}
-    ${section(
-      "Paid",
-      list.paid.map((i) => row(i, i.paidOn ? `paid ${i.paidOn}` : "")),
-    )}
+    ${section("Paid since the last note", list.paidSince.map((i) => row(i, i.paidOn ? `paid ${i.paidOn}` : "")))}
+    ${section(`Late, ${LATE_DAYS} days or more`, list.late.map((i) => row(i, `${invoiceAge(i.date, now).days} days`)))}
+    ${section("Not late yet", list.waiting.map((i) => row(i, `late in ${invoiceAge(i.date, now).daysUntilLate} days`)))}
     <p style="margin-top:20px;color:#7a6f60;font-size:13px">This list is for you only. Jobbook does not send it to customers. Record only: Jobbook did not collect this money.</p>
   `);
   return { subject, text, html };
