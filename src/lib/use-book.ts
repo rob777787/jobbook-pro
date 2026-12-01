@@ -35,6 +35,7 @@ export function useBook(userId: string | null = null) {
   const [ready, setReady] = useState(false);
   const [sync, setSync] = useState<SyncState>("local");
   const [mailReady, setMailReady] = useState<boolean | null>(null);
+  const [siteUrl, setSiteUrl] = useState<string | null>(null);
   const [textReady, setTextReady] = useState<boolean | null>(null);
   const [notes, setNotes] = useState<OwnerNote[]>([]);
   const [from, setFrom] = useState<FromStatus | null>(null);
@@ -69,6 +70,7 @@ export function useBook(userId: string | null = null) {
     try {
       const r = await saveMyBook({ data: { book: next } });
       setFrom(r.from);
+      if (r.siteUrl) setSiteUrl(r.siteUrl);
       setSync(pending.current ? "saving" : "saved");
     } catch (err) {
       if (err instanceof Error && /free stretch is over/.test(err.message)) {
@@ -90,6 +92,7 @@ export function useBook(userId: string | null = null) {
     setStripeReady(r.stripeReady);
     setMailReady(r.mailReady);
     setTextReady(r.textReady);
+    setSiteUrl(r.siteUrl);
     setNotes(r.notes);
     setFrom(r.from);
     setSync("saved");
@@ -212,6 +215,7 @@ export function useBook(userId: string | null = null) {
     sync,
     mailReady,
     textReady,
+    siteUrl,
     notes,
     from,
     access,
@@ -222,6 +226,7 @@ export function useBook(userId: string | null = null) {
     sendToCustomer,
     sendOwnerList,
     payLink,
+    saveNow: flush,
     bookRef,
   };
 }

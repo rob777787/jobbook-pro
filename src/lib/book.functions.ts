@@ -17,6 +17,7 @@ export const openMyBook = createServerFn({ method: "POST" })
     if (access.state === "locked") {
       return {
         book: null,
+        siteUrl: null,
         updatedAt: null,
         imported: false,
         mailReady: server.mailReady(),
@@ -28,7 +29,13 @@ export const openMyBook = createServerFn({ method: "POST" })
       };
     }
     const started = await server.startBook(context.userId, data.phoneBook ?? null);
+    let siteUrl: string | null = null;
+    if (!started.book.sample) {
+      const site = await import("./site.server");
+      siteUrl = `/s/${await site.ensureSlug(context.userId, started.book.shop)}`;
+    }
     return {
+      siteUrl,
       book: started.book,
       updatedAt: started.updatedAt,
       imported: started.imported,
@@ -47,7 +54,12 @@ export const saveMyBook = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     const { saveBook, fromStatus } = await import("./book.server");
     const saved = await saveBook(context.userId, data.book);
-    return { updatedAt: saved.updatedAt, from: await fromStatus(saved.book) };
+    let siteUrl: string | null = null;
+    if (!saved.book.sample) {
+      const site = await import("./site.server");
+      siteUrl = `/s/${await site.ensureSlug(context.userId, saved.book.shop)}`;
+    }
+    return { updatedAt: saved.updatedAt, from: await fromStatus(saved.book), siteUrl };
   });
 
 export const emailCustomer = createServerFn({ method: "POST" })

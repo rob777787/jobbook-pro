@@ -1,10 +1,12 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownLeft,
   ArrowUpRight,
   Check,
+  Camera,
   Copy,
+  ExternalLink,
   Link2,
   Mail,
   MessageSquare,
@@ -52,6 +54,8 @@ import {
   uid,
 } from "@/lib/jobbook";
 import { useBook } from "@/lib/use-book";
+import { usePhotos } from "@/lib/use-photos";
+import type { MyPhoto, PhotoKind } from "@/lib/site.server";
 
 type Panel = "in" | "out" | "owed" | null;
 
@@ -99,6 +103,7 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
     sync,
     mailReady,
     textReady,
+    siteUrl,
     notes,
     from,
     access,
@@ -109,7 +114,10 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
     sendToCustomer,
     sendOwnerList,
     payLink,
+    saveNow,
   } = useBook(userId);
+  const pics = usePhotos(userId, saveNow);
+  const [siteCopied, setSiteCopied] = useState(false);
   const [month, setMonth] = useState(currentMonth);
   const [panel, setPanel] = useState<Panel>(null);
   const [copied, setCopied] = useState(false);
@@ -418,6 +426,48 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
           ) : null}
         </section>
 
+        <section className="flex flex-col gap-2 rounded-lg border border-border bg-surface px-3 py-3">
+          <h2 className="font-display text-xl font-semibold tracking-tight">Your public page</h2>
+          {siteUrl ? (
+            <>
+              <p className="text-sm leading-relaxed text-muted">
+                Send this to anyone looking for a quote. It shows your company, what you do, and the before and after
+                photos you add to jobs. It never shows customer names or amounts.
+              </p>
+              <p className="break-all text-sm text-fg">{`${typeof window === "undefined" ? "" : window.location.origin}${siteUrl}`}</p>
+              <div className="grid grid-cols-2 gap-2">
+                <a
+                  href={siteUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex h-11 items-center justify-center gap-2 rounded-md border border-border text-sm text-fg"
+                >
+                  <ExternalLink className="size-4" />
+                  Open it
+                </a>
+                <button
+                  type="button"
+                  className="flex h-11 items-center justify-center gap-2 rounded-md border border-border text-sm text-fg"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(`${window.location.origin}${siteUrl}`);
+                      setSiteCopied(true);
+                      window.setTimeout(() => setSiteCopied(false), 2000);
+                    } catch {
+                      /* the address is shown above to copy by hand */
+                    }
+                  }}
+                >
+                  {siteCopied ? <Check className="size-4" /> : <Copy className="size-4" />}
+                  {siteCopied ? "Copied" : "Copy link"}
+                </button>
+              </div>
+            </>
+          ) : (
+            <p className="text-sm text-muted">Your page address is being made. It shows here in a moment.</p>
+          )}
+        </section>
+
         <section className="flex flex-col gap-3 rounded-lg border border-border bg-surface px-3 py-3">
           <div className="flex items-start justify-between gap-3">
             <div>
@@ -674,7 +724,9 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
                           shop={book.shop}
                           payLink={payLink}
                           onTexted={() => logFollowUp(inv.id, "texted", "Opened a text with the pay link")}
-                        />
+                        >
+                          <JobPhotos inv={inv} pics={pics} />
+                        </OwedCard>
                       ),
                     )}
                   </ul>
@@ -721,6 +773,7 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
                       >
                         Card was disputed
                       </button>
+                      <JobPhotos inv={inv} pics={pics} />
                     </li>
                   ))}
                 </ul>
@@ -1168,6 +1221,7 @@ function OwedCard({
   shop,
   payLink,
   onTexted,
+  children,
 }: {
   inv: Invoice;
   mailReady: boolean | null;
@@ -1180,6 +1234,7 @@ function OwedCard({
   shop: string;
   payLink: (invoiceId: string) => Promise<string | null>;
   onTexted: () => void;
+  children?: ReactNode;
 }) {
   const due = dueStatus(inv);
   const claim = inv.claims.length ? inv.claims[inv.claims.length - 1] : null;
@@ -1283,7 +1338,136 @@ function OwedCard({
           Texted
         </button>
       </div>
+      {children}
     </li>
+  );
+}
+
+type Pics = ReturnType<typeof usePhotos>;
+
+/** Before and after photos for one job. Shown on the public page unless the owner hides them. */
+function JobPhotos({ inv, pics }: { inv: Invoice; pics: Pics }) {
+  const mine = pics.photos.filter((p) => p.invoiceId === inv.id);
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState("");
+  const shown = mine.length === 0 || mine[0].public;
+  const busy = pics.busy === inv.id;
+
+  if (!open) {
+    return (
+      <button
+        type="button"
+        className="flex h-11 items-center justify-center gap-2 rounded-md border border-border text-sm text-fg"
+        onClick={() => setOpen(true)}
+      >
+        <Camera className="size-4" />
+        {mine.length ? `Photos (${mine.length})` : "Add before and after photos"}
+      </button>
+    );
+  }
+
+  async function add(kind: PhotoKind, files: File[]) {
+    if (!files.length) return;
+    setError("");
+    try {
+      await pics.add(inv.id, kind, files);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "That photo didn't upload. Try again.");
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-3 rounded-md border border-border bg-bg p-3">
+      {(["before", "after"] as const).map((kind) => (
+        <PhotoRow
+          key={kind}
+          kind={kind}
+          photos={mine.filter((p) => p.kind === kind)}
+          busy={busy}
+          onAdd={(files) => add(kind, files)}
+          onRemove={(id) => void pics.remove(id).catch(() => setError("Couldn't remove it. Try again."))}
+        />
+      ))}
+      {busy ? <p className="text-sm text-muted">Uploading…</p> : null}
+      {error ? <p className="text-sm text-out">{error}</p> : null}
+      {mine.length ? (
+        <label className="flex items-center gap-2 text-sm text-fg">
+          <input
+            type="checkbox"
+            className="size-5 accent-[var(--color-accent)]"
+            checked={shown}
+            onChange={(e) => void pics.show(inv.id, e.target.checked).catch(() => setError("Couldn't change that. Try again."))}
+          />
+          Show these on my public page (without the customer's name)
+        </label>
+      ) : null}
+      <button type="button" className="h-10 text-sm text-muted" onClick={() => setOpen(false)}>
+        Done
+      </button>
+    </div>
+  );
+}
+
+function PhotoRow({
+  kind,
+  photos,
+  busy,
+  onAdd,
+  onRemove,
+}: {
+  kind: PhotoKind;
+  photos: MyPhoto[];
+  busy: boolean;
+  onAdd: (files: File[]) => void;
+  onRemove: (id: string) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const label = kind === "before" ? "Before" : "After";
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-xs font-semibold tracking-widest text-accent uppercase">{label}</p>
+      <div className="flex flex-wrap gap-2">
+        {photos.map((p) => (
+          <div key={p.id} className="relative">
+            <img src={p.thumb} alt={`${label} photo`} className="size-20 rounded-md border border-border object-cover" />
+            <button
+              type="button"
+              aria-label={`Remove ${label.toLowerCase()} photo`}
+              className="absolute -top-2 -right-2 flex size-7 items-center justify-center rounded-full border border-border bg-surface text-muted"
+              onClick={() => onRemove(p.id)}
+            >
+              <Trash2 className="size-3.5" />
+            </button>
+          </div>
+        ))}
+        <button
+          type="button"
+          disabled={busy}
+          aria-label={`Add ${label.toLowerCase()} photo`}
+          className="flex size-20 flex-col items-center justify-center gap-1 rounded-md border border-dashed border-border text-xs text-muted disabled:opacity-50"
+          onClick={() => input.current?.click()}
+        >
+          <Plus className="size-4" />
+          Add
+        </button>
+        <input
+          ref={input}
+          type="file"
+          accept="image/*"
+          multiple
+          className="hidden"
+          aria-hidden
+          tabIndex={-1}
+          data-kind={kind}
+          onChange={(e) => {
+            // Copy first: clearing the input empties its live file list.
+            const files = Array.from(e.target.files ?? []);
+            e.target.value = "";
+            onAdd(files);
+          }}
+        />
+      </div>
+    </div>
   );
 }
 
