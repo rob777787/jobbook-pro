@@ -124,6 +124,7 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
   const lateList = owed.filter((i) => invoiceAge(i.date).late);
   const waitingList = owed.filter((i) => !invoiceAge(i.date).late);
   const [editId, setEditId] = useState<string | null>(null);
+  const [lookAround, setLookAround] = useState(false);
   const [listBusy, setListBusy] = useState(false);
   const [listMsg, setListMsg] = useState("");
 
@@ -288,6 +289,23 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
   }
 
   const firstAge = callFirst ? dueStatus(callFirst) : null;
+
+  if (ready && sync !== "loading" && book.sample && !lookAround && access?.state !== "locked") {
+    return (
+      <SetupCompany
+        onLookAround={() => setLookAround(true)}
+        onSave={(input) =>
+          replace({
+            ...emptyBook(input.shop),
+            ...input,
+            ownerEmail: book.ownerEmail || signInEmail,
+            timeZone: book.timeZone,
+            sample: false,
+          })
+        }
+      />
+    );
+  }
 
   if (access?.state === "locked") {
     return (
@@ -760,6 +778,118 @@ function TheBook({ userId, signInEmail }: { userId: string; signInEmail: string 
           onClose={() => setSheetId(null)}
         />
       ) : null}
+    </main>
+  );
+}
+
+const TRADES: { id: string; label: string; services: [string, string, string]; line: string }[] = [
+  { id: "concrete", label: "Concrete", services: ["Driveways and aprons", "Patios and slabs", "Repairs and resurfacing"], line: "Driveways, patios, and slabs, poured right and left clean." },
+  { id: "painting", label: "Painting", services: ["Interior painting", "Exterior painting", "Cabinets and trim"], line: "Clean lines, careful prep, and a house that looks new." },
+  { id: "landscaping", label: "Landscaping", services: ["Weekly yard care", "Planting and cleanups", "Irrigation repair"], line: "Yards kept sharp, week after week." },
+  { id: "appraisal", label: "Appraisal", services: ["Home appraisals", "Refinance appraisals", "Estate and divorce appraisals"], line: "Fair, on-time appraisals you can stand behind." },
+  { id: "plumbing", label: "Plumbing", services: ["Leaks and repairs", "Water heaters", "Drains and sewer lines"], line: "Fast, honest plumbing. We fix it right the first time." },
+  { id: "electrical", label: "Electrical", services: ["Panels and wiring", "Lighting and fixtures", "Outlets and repairs"], line: "Licensed electrical work, done safe and done on time." },
+  { id: "roofing", label: "Roofing", services: ["Roof repair", "Roof replacement", "Gutters"], line: "Roofs that keep the rain out, repaired or replaced." },
+  { id: "hvac", label: "Heating and air", services: ["AC repair", "Furnace service", "New installs"], line: "Heating and cooling that works when you need it." },
+  { id: "cleaning", label: "Cleaning", services: ["Home cleaning", "Move-out cleaning", "Office cleaning"], line: "Spotless homes and offices, on your schedule." },
+  { id: "handyman", label: "Handyman", services: ["Repairs", "Installs and assembly", "Small remodels"], line: "The small jobs nobody else wants, done well." },
+  { id: "other", label: "Something else", services: ["", "", ""], line: "" },
+];
+
+function SetupCompany({
+  onSave,
+  onLookAround,
+}: {
+  onSave: (input: { shop: string; city: string; phone: string; line: string; services: [string, string, string] }) => void;
+  onLookAround: () => void;
+}) {
+  const [shop, setShop] = useState("");
+  const [city, setCity] = useState("");
+  const [phone, setPhone] = useState("");
+  const [trade, setTrade] = useState("");
+  const [services, setServices] = useState<[string, string, string]>(["", "", ""]);
+  const [line, setLine] = useState("");
+  const [error, setError] = useState("");
+
+  function pickTrade(id: string) {
+    setTrade(id);
+    const t = TRADES.find((x) => x.id === id);
+    if (!t) return;
+    setServices([...t.services] as [string, string, string]);
+    if (!line.trim() || TRADES.some((x) => x.line === line)) setLine(t.line);
+  }
+
+  return (
+    <main className="min-h-dvh bg-bg text-fg">
+      <form
+        className="mx-auto flex w-full max-w-lg flex-col gap-4 px-4 pt-10 pb-16"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!shop.trim()) {
+            setError("Need your company name.");
+            return;
+          }
+          onSave({
+            shop: shop.trim(),
+            city: city.trim(),
+            phone: phone.trim(),
+            line: line.trim(),
+            services: services.map((x) => x.trim()) as [string, string, string],
+          });
+        }}
+      >
+        <p className="font-display text-xs font-semibold tracking-widest text-accent uppercase">Set up</p>
+        <h1 className="font-display text-3xl font-semibold tracking-tight">Your company</h1>
+        <p className="text-sm leading-relaxed text-muted">
+          This goes on your site and on every invoice. You can change any of it later.
+        </p>
+        <Field label="Company name" value={shop} onChange={setShop} placeholder="Lopez Painting" />
+        <Field label="City" value={city} onChange={setCity} placeholder="Torrance" />
+        <Field label="Phone" value={phone} onChange={setPhone} placeholder="(310) 555-0148" />
+        <div className="flex flex-col gap-2">
+          <p className="text-sm text-muted">What kind of work</p>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {TRADES.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                aria-pressed={trade === t.id}
+                onClick={() => pickTrade(t.id)}
+                className={`h-11 rounded-md border px-2 text-sm ${trade === t.id ? "border-accent bg-accent text-accent-fg font-semibold" : "border-border bg-surface text-fg"}`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        {trade ? (
+          <div className="flex flex-col gap-2">
+            <p className="text-sm text-muted">Three things you do</p>
+            {services.map((sv, i) => (
+              <input
+                key={i}
+                aria-label={`Service ${i + 1}`}
+                value={sv}
+                placeholder={`Service ${i + 1}`}
+                onChange={(e) => {
+                  const next = [...services] as [string, string, string];
+                  next[i] = e.target.value;
+                  setServices(next);
+                }}
+                className="h-11 rounded-md border border-border bg-bg px-3 text-base text-fg outline-none placeholder:text-subtle"
+              />
+            ))}
+          </div>
+        ) : null}
+        <Field label="What you do, in one sentence" value={line} onChange={setLine} placeholder="Clean lines, careful prep." />
+        {error ? <p className="text-sm text-out">{error}</p> : null}
+        <button type="submit" className="h-12 rounded-lg bg-accent text-sm font-semibold text-accent-fg">
+          Make my book
+        </button>
+        <button type="button" className="h-11 text-sm text-muted" onClick={onLookAround}>
+          Look around the sample first
+        </button>
+      </form>
     </main>
   );
 }
