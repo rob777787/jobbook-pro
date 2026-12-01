@@ -1,0 +1,495 @@
+export type Direction = "in" | "out";
+
+export type Category = "job" | "materials" | "labor" | "fuel" | "other";
+
+export type FollowKind = "called" | "texted" | "note";
+
+export type FollowUp = {
+  id: string;
+  date: string;
+  kind: FollowKind;
+  note: string;
+};
+
+export type Entry = {
+  id: string;
+  date: string;
+  who: string;
+  what: string;
+  amount: number;
+  direction: Direction;
+  category: Category;
+  sourceInvoiceId?: string;
+};
+
+export type Invoice = {
+  id: string;
+  customer: string;
+  job: string;
+  amount: number;
+  date: string;
+  paid: boolean;
+  paidOn?: string;
+  disputed?: boolean;
+  phone?: string;
+  followUps: FollowUp[];
+};
+
+export type Book = {
+  shop: string;
+  city: string;
+  phone: string;
+  notifyPhone: string;
+  line: string;
+  services: [string, string, string];
+  sample: boolean;
+  entries: Entry[];
+  invoices: Invoice[];
+};
+
+export const LATE_DAYS = 30;
+
+export const CATEGORIES: { id: Category; label: string }[] = [
+  { id: "job", label: "Job payment" },
+  { id: "materials", label: "Materials" },
+  { id: "labor", label: "Labor" },
+  { id: "fuel", label: "Fuel & truck" },
+  { id: "other", label: "Other" },
+];
+
+const KEY = "jobbook-v3";
+
+export function todayISO(now = new Date()) {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function addDaysISO(iso: string, delta: number) {
+  const [y, m, d] = iso.split("-").map(Number);
+  return todayISO(new Date(y, m - 1, d + delta));
+}
+
+export function daysSince(date: string, now = new Date()) {
+  const [y, m, d] = date.split("-").map(Number);
+  if (!y || !m || !d) return 0;
+  const start = Date.UTC(y, m - 1, d);
+  const end = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.max(0, Math.round((end - start) / 86400000));
+}
+
+export function invoiceAge(date: string, now = new Date()) {
+  const days = daysSince(date, now);
+  const late = days >= LATE_DAYS;
+  return { days, late, daysUntilLate: late ? 0 : LATE_DAYS - days };
+}
+
+export function monthOf(date: string) {
+  return date.slice(0, 7);
+}
+
+export function currentMonth() {
+  return monthOf(todayISO());
+}
+
+export function shiftMonth(ym: string, delta: number) {
+  const [y, m] = ym.split("-").map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+export function monthLabel(ym: string) {
+  const [y, m] = ym.split("-").map(Number);
+  return new Date(y, m - 1, 1).toLocaleString("en-US", {
+    month: "long",
+    year: "numeric",
+  });
+}
+
+export function defaultDateFor(ym: string) {
+  const today = todayISO();
+  return monthOf(today) === ym ? today : `${ym}-01`;
+}
+
+export function money(n: number) {
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+  }).format(n);
+}
+
+export function uid() {
+  return crypto.randomUUID();
+}
+
+export function categoryLabel(id: Category) {
+  return CATEGORIES.find((c) => c.id === id)?.label ?? "Other";
+}
+
+function seed(): Book {
+  const ym = currentMonth();
+  const day = (n: number) => `${ym}-${String(n).padStart(2, "0")}`;
+  const today = todayISO();
+  return {
+    shop: "North Gate Concrete",
+    city: "Harbor City",
+    phone: "(310) 555-0148",
+    notifyPhone: "",
+    line: "Driveways, slabs, and small pads. We show up, pour, and leave it finished.",
+    services: ["Driveways and aprons", "Patios and backyard slabs", "Small commercial pads"],
+    sample: true,
+    entries: [
+      {
+        id: "s1",
+        date: day(3),
+        who: "Lopez",
+        what: "Harbor Ave remodel",
+        amount: 4800,
+        direction: "in",
+        category: "job",
+      },
+      {
+        id: "s2",
+        date: day(8),
+        who: "Valley Mix",
+        what: "Ready-mix, 6 yards",
+        amount: 1260,
+        direction: "out",
+        category: "materials",
+      },
+      {
+        id: "s3",
+        date: day(12),
+        who: "Chen",
+        what: "Driveway pour",
+        amount: 2200,
+        direction: "in",
+        category: "job",
+      },
+      {
+        id: "s4",
+        date: day(14),
+        who: "Ramirez",
+        what: "Two-day crew",
+        amount: 900,
+        direction: "out",
+        category: "labor",
+      },
+      {
+        id: "s5",
+        date: day(18),
+        who: "Shell",
+        what: "Diesel",
+        amount: 186,
+        direction: "out",
+        category: "fuel",
+      },
+      {
+        id: "s6",
+        date: day(21),
+        who: "Allied Steel",
+        what: "Rebar and wire",
+        amount: 640,
+        direction: "out",
+        category: "materials",
+      },
+    ],
+    invoices: [
+      {
+        id: "i1",
+        customer: "Alvarez",
+        job: "Backyard slab",
+        amount: 3100,
+        date: addDaysISO(today, -45),
+        paid: false,
+        phone: "(310) 555-0190",
+        followUps: [
+          {
+            id: "f1",
+            date: addDaysISO(today, -3),
+            kind: "called",
+            note: "",
+          },
+        ],
+      },
+      {
+        id: "i2",
+        customer: "Kim",
+        job: "Garage apron",
+        amount: 1750,
+        date: addDaysISO(today, -12),
+        paid: false,
+        phone: "(310) 555-0172",
+        followUps: [],
+      },
+    ],
+  };
+}
+
+export function emptyBook(shop = "My company"): Book {
+  return {
+    shop,
+    city: "",
+    phone: "",
+    notifyPhone: "",
+    line: "",
+    services: ["", "", ""],
+    sample: false,
+    entries: [],
+    invoices: [],
+  };
+}
+
+function normalizeFollowUp(raw: unknown): FollowUp | null {
+  if (!raw || typeof raw !== "object") return null;
+  const f = raw as Partial<FollowUp>;
+  if (f.kind !== "called" && f.kind !== "texted" && f.kind !== "note") return null;
+  return {
+    id: typeof f.id === "string" ? f.id : uid(),
+    date: typeof f.date === "string" ? f.date : todayISO(),
+    kind: f.kind,
+    note: typeof f.note === "string" ? f.note : "",
+  };
+}
+
+function normalizeInvoice(raw: unknown): Invoice | null {
+  if (!raw || typeof raw !== "object") return null;
+  const i = raw as Partial<Invoice>;
+  if (typeof i.customer !== "string" || typeof i.job !== "string") return null;
+  const amount = Number(i.amount);
+  if (!Number.isFinite(amount)) return null;
+  const followUps = Array.isArray(i.followUps)
+    ? i.followUps.flatMap((f) => {
+        const next = normalizeFollowUp(f);
+        return next ? [next] : [];
+      })
+    : [];
+  return {
+    id: typeof i.id === "string" ? i.id : uid(),
+    customer: i.customer,
+    job: i.job,
+    amount,
+    date: typeof i.date === "string" ? i.date : todayISO(),
+    paid: !!i.paid,
+    paidOn: typeof i.paidOn === "string" ? i.paidOn : undefined,
+    disputed: !!i.disputed,
+    phone: typeof i.phone === "string" ? i.phone : "",
+    followUps,
+  };
+}
+
+function normalize(data: Partial<Book>): Book | null {
+  if (!Array.isArray(data.entries) || !Array.isArray(data.invoices)) return null;
+  const raw = Array.isArray(data.services) ? data.services.filter((s) => typeof s === "string") : [];
+  const services: [string, string, string] = [raw[0] ?? "", raw[1] ?? "", raw[2] ?? ""];
+  return {
+    shop: typeof data.shop === "string" && data.shop.trim() ? data.shop : "My company",
+    city: typeof data.city === "string" ? data.city : "",
+    phone: typeof data.phone === "string" ? data.phone : "",
+    notifyPhone: typeof data.notifyPhone === "string" ? data.notifyPhone : "",
+    line: typeof data.line === "string" ? data.line : "",
+    services,
+    sample: !!data.sample,
+    entries: data.entries,
+    invoices: data.invoices.flatMap((rawInvoice) => {
+      const next = normalizeInvoice(rawInvoice);
+      return next ? [next] : [];
+    }),
+  };
+}
+
+export function loadBook(): Book {
+  return seed();
+}
+
+export function readSaved(): Book | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return null;
+    return normalize(JSON.parse(raw) as Partial<Book>);
+  } catch {
+    return null;
+  }
+}
+
+export function writeSaved(book: Book) {
+  localStorage.setItem(KEY, JSON.stringify(book));
+}
+
+export function monthEntries(book: Book, ym: string) {
+  return book.entries
+    .filter((e) => monthOf(e.date) === ym)
+    .slice()
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+}
+
+export function recentJobs(book: Book) {
+  return book.entries
+    .filter((e) => e.direction === "in" && e.category === "job")
+    .slice()
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
+    .slice(0, 4);
+}
+
+export function totals(entries: Entry[]) {
+  const cameIn = entries.filter((e) => e.direction === "in").reduce((s, e) => s + e.amount, 0);
+  const wentOut = entries.filter((e) => e.direction === "out").reduce((s, e) => s + e.amount, 0);
+  return { cameIn, wentOut, left: cameIn - wentOut };
+}
+
+export function openInvoices(book: Book, now = new Date()) {
+  return book.invoices
+    .filter((i) => !i.paid)
+    .slice()
+    .sort((a, b) => {
+      const lateA = invoiceAge(a.date, now).late ? 1 : 0;
+      const lateB = invoiceAge(b.date, now).late ? 1 : 0;
+      if (lateA !== lateB) return lateB - lateA;
+      return daysSince(b.date, now) - daysSince(a.date, now);
+    });
+}
+
+export function paidInvoices(book: Book) {
+  return book.invoices
+    .filter((i) => i.paid)
+    .slice()
+    .sort((a, b) => ((a.paidOn ?? "") < (b.paidOn ?? "") ? 1 : -1));
+}
+
+export function followLabel(kind: FollowKind) {
+  if (kind === "called") return "Called";
+  if (kind === "texted") return "Texted";
+  return "Noted";
+}
+
+export function noticeText(book: Book, now = new Date()) {
+  const open = openInvoices(book, now);
+  const late = open.filter((i) => invoiceAge(i.date, now).late);
+  const waiting = open.filter((i) => !invoiceAge(i.date, now).late);
+  const paid = paidInvoices(book);
+  const lines = [`${book.shop || "Jobbook"} — who paid and who didn't`, ""];
+  const buckets = aging(book, now).filter((b) => b.count > 0);
+  if (buckets.length) {
+    lines.push("How late:");
+    for (const b of buckets) lines.push(`${b.label}: ${money(b.amount)}`);
+    lines.push("");
+  }
+  lines.push(late.length ? `Late, ${LATE_DAYS} days or more:` : "Late: nobody.");
+  for (const i of late) {
+    const age = invoiceAge(i.date, now);
+    const last = i.followUps[i.followUps.length - 1];
+    const tail = last
+      ? ` Last: ${followLabel(last.kind).toLowerCase()} ${last.date.slice(5)}.`
+      : " No follow-up logged.";
+    lines.push(`${i.customer} — ${i.job} — ${money(i.amount)} — ${age.days} days.${tail}`);
+  }
+  lines.push("");
+  lines.push(waiting.length ? "Not late yet:" : "Not late yet: nobody.");
+  for (const i of waiting) {
+    const age = invoiceAge(i.date, now);
+    lines.push(
+      `${i.customer} — ${i.job} — ${money(i.amount)} — day ${age.days}. Late in ${age.daysUntilLate} days.`,
+    );
+  }
+  lines.push("");
+  lines.push(paid.length ? "Paid:" : "Paid: nobody.");
+  for (const i of paid) lines.push(`${i.customer} — ${i.job} — ${money(i.amount)}`);
+  lines.push("", "Record only. Jobbook did not collect this money.");
+  return lines.join("\n");
+}
+
+export function daySpan(date: string, now = new Date()) {
+  const [y, m, d] = date.split("-").map(Number);
+  if (!y || !m || !d) return 0;
+  const start = Date.UTC(y, m - 1, d);
+  const end = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((end - start) / 86400000);
+}
+
+export function dueOn(inv: Invoice) {
+  return addDaysISO(inv.date, LATE_DAYS);
+}
+
+export function dueStatus(inv: Invoice, now = new Date()) {
+  const due = dueOn(inv);
+  const past = daySpan(due, now);
+  return { due, past, overdue: past > 0 };
+}
+
+export type AgingBucket = { id: string; label: string; amount: number; count: number };
+
+export function aging(book: Book, now = new Date()): AgingBucket[] {
+  const buckets: AgingBucket[] = [
+    { id: "current", label: "Not due", amount: 0, count: 0 },
+    { id: "d30", label: "1–30 late", amount: 0, count: 0 },
+    { id: "d60", label: "31–60 late", amount: 0, count: 0 },
+    { id: "d90", label: "61–90 late", amount: 0, count: 0 },
+    { id: "d91", label: "Over 90", amount: 0, count: 0 },
+  ];
+  for (const inv of book.invoices) {
+    if (inv.paid) continue;
+    const { past } = dueStatus(inv, now);
+    const bucket =
+      past <= 0 ? buckets[0] : past <= 30 ? buckets[1] : past <= 60 ? buckets[2] : past <= 90 ? buckets[3] : buckets[4];
+    bucket.amount += inv.amount;
+    bucket.count += 1;
+  }
+  return buckets;
+}
+
+export function spentByCategory(entries: Entry[]) {
+  return CATEGORIES.map((c) => ({
+    id: c.id,
+    label: c.label,
+    amount: entries
+      .filter((e) => e.direction === "out" && e.category === c.id)
+      .reduce((s, e) => s + e.amount, 0),
+  })).filter((c) => c.amount > 0);
+}
+
+export function invoiceNo(inv: Invoice) {
+  const slug = inv.customer.replace(/[^a-z0-9]/gi, "").slice(0, 6).toUpperCase() || "JOB";
+  return `${inv.date.replace(/-/g, "")}-${slug}`;
+}
+
+export function smsHref(phone: string, body: string) {
+  const n = phone.replace(/[^\d+]/g, "");
+  const q = encodeURIComponent(body);
+  return n ? `sms:${n}?&body=${q}` : `sms:?&body=${q}`;
+}
+
+export function summaryText(book: Book, ym: string) {
+  const rows = monthEntries(book, ym);
+  const t = totals(rows);
+  const owed = openInvoices(book);
+  const lines = [
+    `${book.shop || "Untitled"} — ${monthLabel(ym)}`,
+    "",
+    `Came in: ${money(t.cameIn)}`,
+    `Went out: ${money(t.wentOut)}`,
+    `Left: ${money(t.left)}`,
+    "",
+    "Still owed:",
+  ];
+  if (owed.length === 0) lines.push("Nobody.");
+  else {
+    owed.forEach((i) => {
+      const age = invoiceAge(i.date);
+      const late = age.late ? "late" : `day ${age.days}`;
+      lines.push(`${i.customer} — ${i.job} — ${money(i.amount)} — ${late}`);
+    });
+  }
+  lines.push("", "This month:");
+  if (rows.length === 0) lines.push("Nothing yet.");
+  else
+    rows
+      .slice()
+      .reverse()
+      .forEach((e) => {
+        const sign = e.direction === "in" ? "+" : "−";
+        lines.push(`${e.date.slice(5)}  ${sign}${money(e.amount)}  ${e.who} — ${e.what}`);
+      });
+  return lines.join("\n");
+}
